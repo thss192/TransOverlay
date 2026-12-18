@@ -15,6 +15,7 @@ import os
 import time
 from collections.abc import Callable
 from ctypes import wintypes
+from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -50,13 +51,7 @@ from ..config import (
     AppConfig,
 )
 from ..ocr import RapidOcrEngine
-from ..screen_translator import (
-    OCR_ERROR_INTERVAL_MS,
-    RETRY_INTERVAL_MS,
-    SCAN_INTERVAL_MS,
-    AutoTranslator,
-    BlockState,
-)
+from ..screen_translator import BlockState, ScreenTranslator
 from ..workers import TranslationService
 from .icons import app_icon, icon, logo_pixmap
 from .spinner import Spinner
@@ -67,6 +62,9 @@ TOOLBAR_HEIGHT = 36
 GEOMETRY_SAVE_DELAY_MS = 350
 COPY_FEEDBACK_MS = 1600
 WDA_EXCLUDEFROMCAPTURE = 0x11
+ORIGINAL_FONT_FACTOR = 0.88
+FONT_WIDTH_CALIBRATION = 0.95
+MIN_RENDER_FONT_PX = 8
 
 _STATUS_COLORS = {
     "busy": "#D9E5FB",
@@ -109,6 +107,67 @@ def _target_menu_text(code: str) -> str:
     return languages.target_label(code)
 
 
+def _contains_cjk(text: str) -> bool:
+    for ch in text:
+        cp = ord(ch)
+        if (
+            0x3040 <= cp <= 0x30FF
+            or 0x3400 <= cp <= 0x4DBF
+            or 0x4E00 <= cp <= 0x9FFF
+            or 0xAC00 <= cp <= 0xD7AF
+        ):
+            return True
+    return False
+
+
+@lru_cache(maxsize=512)
+def _reference_advance_at_100(text: str, cjk: bool) -> float:
+    font = QFont("Microsoft YaHei UI" if cjk else "Segoe UI")
+    font.setPixelSize(100)
+    return QFontMetricsF(font).horizontalAdvance(text)
+
+
+def estimate_font_px(
+    text: str,
+    line_rects: tuple[tuple[float, float, float, float], ...],
+    canvas_width: float,
+    canvas_height: float,
+) -> int:
+    """Estimate the original nominal font size for one OCR paragraph.
+
+    The OCR box width scales with the length of the recognised text.  Laying
+    the same text out with a reference UI font at 100 px and comparing widths
+    gives a far more stable size than box height (which varies with ascenders,
+    descenders and OCR padding).  Equal-size lines therefore get equal
+    translated sizes, while headings stay bigger than body text.  A height
+    heuristic is kept as a fallback when metrics are unavailable.
+    """
+    rects = [rect for rect in line_rects if rect[2] > 0 and rect[3] > 0]
+    fallback_heights = sorted(rect[3] * canvas_height for rect in rects)
+    fallback = (
+        max(MIN_RENDER_FONT_PX, round(fallback_heights[len(fallback_heights) // 2] * ORIGINAL_FONT_FACTOR))
+        if fallback_heights
+        else 14
+    )
+    if not rects:
+        return fallback
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    estimates: list[float] = []
+    for line_text, rect in zip(lines, rects):
+        box_width = rect[2] * canvas_width
+        if box_width < 4 or not line_text:
+            continue
+        advance = _reference_advance_at_100(line_text, _contains_cjk(line_text))
+        if advance <= 1:
+            continue
+        estimates.append(box_width * 100.0 / advance * FONT_WIDTH_CALIBRATION)
+    if not estimates:
+        return fallback
+    estimates.sort()
+    median = estimates[len(estimates) // 2]
+    return max(MIN_RENDER_FONT_PX, round(median))
+
+
 class _Toolbar(QWidget):
     """Slim dark strip used to drag and control the transparent window."""
 
@@ -132,8 +191,8 @@ class TranslationCanvas(QWidget):
         self.setObjectName("translationCanvas")
         self.setMinimumSize(260, 140)
         self._blocks: list[BlockState] = []
-        self._result_opacity = 88
-        self._hint = "把窗口移到要翻译的屏幕文字上方，自动识别并翻译"
+        self._result_opacity = 100
+        self._hint = "把窗口移到要翻译的屏幕文字上方，点击「翻译」"
         self._error = ""
         self._blinded = False
         self._font_family = "Microsoft YaHei UI"
@@ -206,10 +265,28 @@ class TranslationCanvas(QWidget):
     def _paint_block(self, painter: QPainter, block: BlockState) -> None:
         width, height = float(self.width()), float(self.height())
         x, y, w, h = block.rect
-        rect = QRectF(x * width, y * height, w * width, h * height).adjusted(-1.5, -1.0, 1.5, 1.0)
+        rect = QRectF(x * width, y * height, w * width, h * height)
         if rect.width() <= 2 or rect.height() <= 2:
             return
         if block.translation:
+            font_px = estimate_font_px(
+                block.source,
+                block.line_rects or (block.rect,),
+                width,
+                height,
+            )
+            layout, total_height = self._build_text_layout(block.translation, font_px, rect.width())
+            # Keep the estimated original size whenever possible.  Only shrink
+            # when a much longer translation would otherwise spill far outside
+            # the original paragraph's vertical area.
+            tolerance = max(6.0, rect.height() * 0.25)
+            while total_height > rect.height() + tolerance and font_px > MIN_RENDER_FONT_PX:
+                font_px -= 1
+                layout, total_height = self._build_text_layout(block.translation, font_px, rect.width())
+            top = rect.center().y() - total_height / 2.0
+            box_top = min(rect.top(), top) - 1.0
+            box_bottom = max(rect.bottom(), top + total_height) + 1.0
+            background = QRectF(rect.x() - 2.0, box_top, rect.width() + 4.0, box_bottom - box_top)
             alpha = round(255 * self._result_opacity / 100)
             if block.status == "translating":
                 border = QColor(125, 165, 255, 200)
@@ -217,12 +294,9 @@ class TranslationCanvas(QWidget):
                 border = QColor(176, 198, 255, 80)
             painter.setPen(QPen(border, 1.0))
             painter.setBrush(QColor(8, 12, 21, alpha))
-            painter.drawRoundedRect(rect, 6, 6)
-            pad_x = min(8.0, max(3.0, rect.width() * 0.025))
-            pad_y = min(5.0, max(1.5, rect.height() * 0.10))
-            inner = rect.adjusted(pad_x, pad_y, -pad_x, -pad_y)
-            if inner.width() > 6 and inner.height() > 6:
-                self._draw_fitted_text(painter, block.translation, inner)
+            painter.drawRoundedRect(background, 4, 4)
+            painter.setPen(QColor("#F7FAFF"))
+            layout.draw(painter, QPointF(rect.x(), top))
             return
         if block.status in ("pending", "translating"):
             pen = QPen(QColor(123, 160, 255, 170), 1.1, Qt.PenStyle.DashLine)
@@ -235,44 +309,24 @@ class TranslationCanvas(QWidget):
             painter.setBrush(QColor(255, 100, 115, 25))
             painter.drawRoundedRect(rect, 5, 5)
 
-    def _draw_fitted_text(self, painter: QPainter, text: str, rect: QRectF) -> None:
-        max_size = max(10, min(28, int(rect.height() * 0.82)))
-        min_size = 9
-        chosen = None
-        chosen_height = 0.0
-        for pixel_size in range(max_size, min_size - 1, -1):
-            font = QFont(self._font_family)
-            font.setPixelSize(pixel_size)
-            font.setWeight(QFont.Weight.Medium)
-            layout = QTextLayout(text, font)
-            option = QTextOption()
-            option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-            layout.setTextOption(option)
-            layout.beginLayout()
-            total_height = 0.0
-            while True:
-                line = layout.createLine()
-                if not line.isValid():
-                    break
-                line.setLineWidth(rect.width())
-                total_height += line.height()
-                if total_height > rect.height() + 0.5:
-                    break
-            layout.endLayout()
-            chosen = layout
-            chosen_height = total_height
-            if total_height <= rect.height() + 0.5 or pixel_size == min_size:
+    def _build_text_layout(self, text: str, pixel_size: int, width: float):
+        font = QFont(self._font_family)
+        font.setPixelSize(pixel_size)
+        font.setWeight(QFont.Weight.Medium)
+        layout = QTextLayout(text, font)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        total_height = 0.0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
                 break
-        if chosen is None:
-            return
-        painter.save()
-        clip = QPainterPath()
-        clip.addRoundedRect(rect.adjusted(-3, -1, 3, 1), 4, 4)
-        painter.setClipPath(clip, Qt.ClipOperation.IntersectClip)
-        painter.setPen(QColor("#F7FAFF"))
-        offset_y = max(0.0, (rect.height() - chosen_height) / 2.0)
-        chosen.draw(painter, QPointF(rect.x(), rect.y() + min(offset_y, 1.5)))
-        painter.restore()
+            line.setLineWidth(width)
+            total_height += line.height()
+        layout.endLayout()
+        return layout, total_height
 
     def _paint_boxed_text(
         self,
@@ -315,7 +369,7 @@ class TranslationCanvas(QWidget):
 
 
 class TranslationOverlay(QWidget):
-    """The floating transparent window and its auto-scanning controller."""
+    """The floating transparent window; translation happens only on button click."""
 
     configChanged = Signal()
     settingsRequested = Signal()
@@ -328,10 +382,6 @@ class TranslationOverlay(QWidget):
         ocr_engine=None,
         capture_fn: Callable[[], object] | None = None,
         parent: QWidget | None = None,
-        *,
-        scan_interval_ms: int = SCAN_INTERVAL_MS,
-        retry_interval_ms: int = RETRY_INTERVAL_MS,
-        ocr_error_interval_ms: int = OCR_ERROR_INTERVAL_MS,
     ) -> None:
         super().__init__(parent)
         self.config = config
@@ -342,7 +392,6 @@ class TranslationOverlay(QWidget):
         self._blocks: list[BlockState] = []
         self._status_text = ""
         self._status_kind = "idle"
-        self._user_paused = False
         self._geometry_ready = False
         self._track_geometry = False
         self._dragging = False
@@ -370,15 +419,12 @@ class TranslationOverlay(QWidget):
         self._copy_timer.timeout.connect(self._reset_copy_feedback)
 
         self._build_ui()
-        self._translator = AutoTranslator(
+        self._translator = ScreenTranslator(
             service,
             self._ocr_engine,
             self._capture_image,
             target_code=config.target_language,
             max_block_chars=config.max_source_chars,
-            scan_interval_ms=scan_interval_ms,
-            retry_interval_ms=retry_interval_ms,
-            ocr_error_interval_ms=ocr_error_interval_ms,
             parent=self,
         )
         self._translator.blocksChanged.connect(self._on_blocks_changed)
@@ -386,7 +432,7 @@ class TranslationOverlay(QWidget):
         self._translator.errorChanged.connect(self._on_error_changed)
         self._apply_config(config)
         self._sync_target_button()
-        self._update_pause_button()
+        self._on_status_changed("把窗口移到要翻译的文字上方，点击「翻译」", "idle")
 
     # ------------------------------------------------------------------- UI
     def _icon_button(
@@ -455,8 +501,15 @@ class TranslationOverlay(QWidget):
         self.copy_button = self._icon_button("copy", "复制全部译文", "#DCE7FA")
         self.copy_button.setEnabled(False)
         self.copy_button.clicked.connect(self.copy_translations)
-        self.pause_button = self._icon_button("pause", "暂停自动扫描", "#E4ECFB")
-        self.pause_button.clicked.connect(self._toggle_pause)
+        self.translate_button = QPushButton("翻译", self.toolbar)
+        self.translate_button.setObjectName("glassPrimaryButton")
+        self.translate_button.setIcon(icon("spark", "#FFFFFF", 20))
+        self.translate_button.setIconSize(QSize(14, 14))
+        self.translate_button.setFixedSize(86, 26)
+        self.translate_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.translate_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.translate_button.setToolTip("抓取窗口背面的屏幕文字并翻译（Ctrl+Enter）")
+        self.translate_button.clicked.connect(self.translate_now)
         self.settings_button = self._icon_button("sliders", "设置", "#E4ECFB")
         self.settings_button.clicked.connect(self.settingsRequested.emit)
         self.close_button = self._icon_button(
@@ -470,8 +523,8 @@ class TranslationOverlay(QWidget):
         bar.addWidget(self.spinner)
         bar.addWidget(self.status_label, 1)
         bar.addWidget(self.target_button)
+        bar.addWidget(self.translate_button)
         bar.addWidget(self.copy_button)
-        bar.addWidget(self.pause_button)
         bar.addWidget(self.settings_button)
         bar.addWidget(self.close_button)
         root.addWidget(self.toolbar)
@@ -490,9 +543,9 @@ class TranslationOverlay(QWidget):
         self._copy_shortcut = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
         self._copy_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self._copy_shortcut.activated.connect(self.copy_translations)
-        self._refresh_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
-        self._refresh_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-        self._refresh_shortcut.activated.connect(self._refresh_now)
+        self._translate_shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
+        self._translate_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._translate_shortcut.activated.connect(self.translate_now)
 
     # ---------------------------------------------------------------- config
     def _apply_config(self, config: AppConfig) -> None:
@@ -510,6 +563,7 @@ class TranslationOverlay(QWidget):
         self._sync_target_button()
         self.configChanged.emit()
         self._translator.set_target_code(code)
+        self._translator.reset("目标语言已切换 · 点击「翻译」重新识别")
 
     def _sync_target_button(self) -> None:
         code = self.config.target_language
@@ -519,16 +573,14 @@ class TranslationOverlay(QWidget):
             prefix = "✓  " if action_code == code else "    "
             action.setText(prefix + _target_menu_text(action_code))
 
-    def retranslate_all(self, target_code: str | None = None) -> None:
-        """Re-read and re-translate everything (after settings changes)."""
-        if target_code is not None:
-            self._translator.set_target_code(target_code, retranslate=False)
-            self.config.target_language = target_code
-            self._sync_target_button()
-        self._translator.retranslate_all()
+    def translate_now(self) -> None:
+        """Button/shortcut entry point: capture, OCR and translate once."""
+        self._translator.translate_now()
 
-    def _refresh_now(self) -> None:
-        self._translator.retranslate_all()
+    def reset_for_settings(self, message: str = "设置已更新 · 点击「翻译」重新开始") -> None:
+        """Settings changed: cancel any work and clear stale translations."""
+        self._translator.set_target_code(self.config.target_language)
+        self._translator.reset(message)
 
     # --------------------------------------------------------------- visibility
     def show_window(self) -> None:
@@ -550,10 +602,6 @@ class TranslationOverlay(QWidget):
             self._capture_excluded = _exclude_window_from_capture(int(self.winId()))
             if not self._capture_excluded and self._capture_override is None:
                 logger.info("Capture exclusion unavailable; using blank-canvas fallback")
-        if not self._translator.running:
-            self._translator.start()
-        self._translator.set_paused(self._user_paused)
-        self._update_pause_button()
         self._sync_activity_indicator()
         QTimer.singleShot(0, self._enable_geometry_tracking)
 
@@ -561,8 +609,6 @@ class TranslationOverlay(QWidget):
         if not self.isVisible():
             return
         self.flush_geometry()
-        if self._translator.running:
-            self._translator.set_paused(True)
         self._sync_activity_indicator()
         self.hide()
         self.dismissed.emit()
@@ -578,32 +624,13 @@ class TranslationOverlay(QWidget):
 
     def shutdown(self) -> None:
         self.flush_geometry()
-        self._translator.stop()
+        self._translator.cancel()
 
     def _enable_geometry_tracking(self) -> None:
         self._track_geometry = True
 
-    # --------------------------------------------------------------- scrolling
-    def _toggle_pause(self) -> None:
-        self._user_paused = not self._user_paused
-        self._translator.set_paused(self._user_paused or not self.isVisible())
-        self._update_pause_button()
-        self._sync_activity_indicator()
-
-    def _update_pause_button(self) -> None:
-        if self._user_paused:
-            self.pause_button.setIcon(icon("play", "#E4ECFB", 22))
-            self.pause_button.setToolTip("继续自动扫描（Ctrl+R 立即重译）")
-        else:
-            self.pause_button.setIcon(icon("pause", "#E4ECFB", 22))
-            self.pause_button.setToolTip("暂停自动扫描")
-
     def _sync_activity_indicator(self) -> None:
-        active = (
-            self.isVisible()
-            and self._translator.running
-            and not self._translator.paused
-        )
+        active = self.isVisible() and self._translator.busy
         if active:
             self.spinner.show()
             self.spinner.start()
@@ -628,6 +655,12 @@ class TranslationOverlay(QWidget):
         self._status_kind = kind
         self._refresh_status_label()
         self.status_label.setToolTip(text)
+        if kind == "busy":
+            self.translate_button.setEnabled(False)
+            self.translate_button.setText("翻译中…")
+        else:
+            self.translate_button.setEnabled(True)
+            self.translate_button.setText("重试" if kind == "error" else "翻译")
         self._sync_activity_indicator()
 
     def _on_error_changed(self, text: str) -> None:

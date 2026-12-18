@@ -11,7 +11,11 @@ from tests.helpers import FakeOcrEngine, FakeProvider, dummy_image, settle, wait
 from transoverlay.config import AppConfig
 from transoverlay.ocr import OcrError, OcrLine
 from transoverlay.providers.base import TranslationError
-from transoverlay.ui.overlay import TranslationOverlay
+from transoverlay.ui.overlay import (
+    ORIGINAL_FONT_FACTOR,
+    TranslationOverlay,
+    estimate_font_px,
+)
 from transoverlay.workers import TranslationService
 
 DEFAULT_LINE = OcrLine("Hello world", (0.10, 0.20, 0.50, 0.10), 0.99)
@@ -21,7 +25,7 @@ DEFAULT_LINE = OcrLine("Hello world", (0.10, 0.20, 0.50, 0.10), 0.99)
 def make_overlay(qapp):
     created = []
 
-    def _make(provider=None, lines=None, ocr_error=None, config=None):
+    def _make(provider=None, lines=None, ocr_error=None, config=None, capture=None):
         provider = provider or FakeProvider()
         ocr = FakeOcrEngine(
             lines if lines is not None else [DEFAULT_LINE],
@@ -33,10 +37,7 @@ def make_overlay(qapp):
             cfg,
             service,
             ocr_engine=ocr,
-            capture_fn=lambda: dummy_image(),
-            scan_interval_ms=40,
-            retry_interval_ms=100,
-            ocr_error_interval_ms=100,
+            capture_fn=capture or (lambda: dummy_image()),
         )
         created.append((overlay, service))
         return overlay, service, provider, ocr, cfg
@@ -61,58 +62,78 @@ def _all_done(overlay: TranslationOverlay, count: int = 1) -> bool:
     return len(blocks) == count and all(block.status == "done" for block in blocks)
 
 
-def test_show_window_auto_ocr_and_translate(qapp, make_overlay):
+def test_window_opens_idle_and_never_translates_automatically(qapp, make_overlay):
     overlay, _service, provider, ocr, _cfg = make_overlay()
     overlay.show_window()
+    settle(qapp, 0.3)
     assert overlay.isVisible()
+    assert ocr.calls == 0
+    assert provider.calls == []
+    assert overlay._blocks == []
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "翻译"
+    assert "点击「翻译」" in overlay._status_text
+    assert not overlay.spinner._timer.isActive()
+    assert not overlay.copy_button.isEnabled()
+    overlay.hide_window()
+    overlay.show_window()
+    settle(qapp, 0.15)
+    assert ocr.calls == 0
+    assert provider.calls == []
+
+
+def test_translate_button_captures_ocr_and_translates_once(qapp, make_overlay):
+    overlay, _service, provider, ocr, _cfg = make_overlay()
+    overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(
         qapp,
-        lambda: _all_done(overlay) and "已自动翻译 1 段" in overlay._status_text,
+        lambda: _all_done(overlay) and "已翻译 1 段" in overlay._status_text,
         5.0,
     )
-    settle(qapp, 0.03)
     block = overlay._blocks[0]
     assert block.source == "Hello world"
     assert block.translation == "你好，世界！"
     assert block.rect == DEFAULT_LINE.rect
+    assert block.line_rects == (DEFAULT_LINE.rect,)
     assert block.status == "done"
+    assert ocr.calls == 1
+    assert len(provider.calls) == 1
+    assert provider.calls[0]["messages"][1]["content"] == "Hello world"
+    assert "Simplified Chinese" in provider.calls[0]["messages"][0]["content"]
     assert overlay.canvas._blocks[0].status == "done"
     assert overlay.copy_button.isEnabled()
-    assert overlay.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
-    assert ocr.calls >= 1
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "翻译"
+    assert "重新翻译" in overlay._status_text
+
+    # No background polling: even if the screen content description changes,
+    # nothing happens until the button is pressed again.
+    ocr.lines = [OcrLine("Changed screen text", (0.1, 0.2, 0.6, 0.1), 0.99)]
+    settle(qapp, 0.35)
+    assert ocr.calls == 1
     assert len(provider.calls) == 1
-    messages = provider.calls[0]["messages"]
-    assert messages[1]["content"] == "Hello world"
-    assert "Simplified Chinese" in messages[0]["content"]
-    assert overlay.target_button.text().startswith("自动")
+    assert overlay._blocks[0].source == "Hello world"
 
-    # Scanning continues, but unchanged screen text must not be re-translated.
-    calls_before = len(provider.calls)
-    ocr_calls_before = ocr.calls
-    assert wait_until(qapp, lambda: ocr.calls >= ocr_calls_before + 2, 3.0)
-    assert len(provider.calls) == calls_before
-    assert overlay._blocks[0].status == "done"
-
-
-def test_empty_ocr_result_shows_hint_and_recovers(qapp, make_overlay):
-    overlay, _service, provider, ocr, _cfg = make_overlay(lines=[])
-    overlay.show_window()
-    assert wait_until(qapp, lambda: "未识别到文字" in overlay._status_text, 3.0)
-    assert overlay._blocks == []
-    assert not overlay.copy_button.isEnabled()
-    assert overlay.canvas._error == ""
-    assert overlay.isVisible()
-
-    ocr.lines = [DEFAULT_LINE]
-    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    assert overlay._blocks[0].translation == "你好，世界！"
-    assert len(provider.calls) == 1
+    # Clicking again performs a fresh OCR + translation of the new content.
+    provider.pieces = ["新的译文"]
+    overlay.translate_button.click()
+    assert wait_until(
+        qapp,
+        lambda: _all_done(overlay)
+        and overlay._blocks[0].source == "Changed screen text",
+        5.0,
+    )
+    assert ocr.calls == 2
+    assert len(provider.calls) == 2
+    assert overlay._blocks[0].translation == "新的译文"
 
 
-def test_translation_error_is_shown_and_auto_retried(qapp, make_overlay):
+def test_translation_error_waits_for_manual_retry(qapp, make_overlay):
     provider = FakeProvider(error=TranslationError("无法连接到本地 Ollama 服务", "请启动 Ollama。"))
-    overlay, _service, provider, _ocr, _cfg = make_overlay(provider)
+    overlay, _service, provider, ocr, _cfg = make_overlay(provider)
     overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(
         qapp,
         lambda: bool(overlay._blocks) and overlay._blocks[0].status == "error",
@@ -121,112 +142,129 @@ def test_translation_error_is_shown_and_auto_retried(qapp, make_overlay):
     assert "无法连接到本地 Ollama 服务" in overlay.canvas._error
     assert "请启动 Ollama" in overlay.canvas._error
     assert wait_until(qapp, lambda: "翻译失败" in overlay._status_text, 2.0)
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "重试"
     assert not overlay.copy_button.isEnabled()
+    assert not overlay._translator.busy
+    # Nothing retries on its own, even after waiting.
+    settle(qapp, 0.35)
+    assert len(provider.calls) == 1
+    assert ocr.calls == 1
+
     provider.error = None
     provider.pieces = ["恢复成功"]
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     assert overlay._blocks[0].translation == "恢复成功"
     assert overlay.canvas._error == ""
-    assert "已自动翻译" in overlay._status_text
+    assert "已翻译 1 段" in overlay._status_text
+    assert overlay.translate_button.text() == "翻译"
     assert overlay.copy_button.isEnabled()
 
 
-def test_ocr_error_is_shown_and_auto_retried(qapp, make_overlay):
+def test_ocr_error_waits_for_manual_retry(qapp, make_overlay):
     overlay, _service, provider, ocr, _cfg = make_overlay(
         ocr_error=OcrError("OCR 引擎初始化失败", "请检查依赖。")
     )
     overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: "OCR 引擎初始化失败" in overlay.canvas._error, 3.0)
     assert "屏幕文字识别失败" in overlay._status_text
+    assert overlay.translate_button.text() == "重试"
     assert overlay._blocks == []
+    assert len(provider.calls) == 0
+    settle(qapp, 0.3)
+    assert ocr.calls == 1
 
     ocr.error = None
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     assert overlay.canvas._error == ""
     assert overlay._blocks[0].translation == "你好，世界！"
     assert len(provider.calls) == 1
 
 
-def test_changing_target_language_retranslates_all_blocks(qapp, make_overlay):
-    overlay, _service, provider, _ocr, cfg = make_overlay(FakeProvider(["こんにちは"]))
+def test_empty_ocr_result_prompts_manual_retry(qapp, make_overlay):
+    overlay, _service, provider, ocr, _cfg = make_overlay(lines=[])
     overlay.show_window()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: "未识别到文字" in overlay._status_text, 3.0)
+    assert overlay._status_kind == "error"
+    assert overlay._blocks == []
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "重试"
+    assert overlay.canvas._error == ""
+    settle(qapp, 0.25)
+    assert ocr.calls == 1
+
+    ocr.lines = [DEFAULT_LINE]
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
+    assert overlay._blocks[0].translation == "你好，世界！"
+    assert len(provider.calls) == 1
+
+
+def test_target_language_switch_clears_result_until_button_click(qapp, make_overlay):
+    overlay, _service, provider, ocr, cfg = make_overlay(FakeProvider(["こんにちは"]))
+    overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     _action_for(overlay, "ja").trigger()
     assert cfg.target_language == "ja"
     assert "日本語" in overlay.target_button.text()
-    assert wait_until(qapp, lambda: len(provider.calls) >= 2 and _all_done(overlay), 3.0)
+    assert overlay._blocks == []
+    assert len(provider.calls) == 1
+    assert ocr.calls == 1
+    assert "目标语言已切换" in overlay._status_text
+    assert overlay.translate_button.text() == "翻译"
+    settle(qapp, 0.2)
+    assert ocr.calls == 1
+    assert len(provider.calls) == 1
+
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
+    assert len(provider.calls) == 2
     assert "Japanese" in provider.calls[-1]["messages"][0]["content"]
     assert overlay._blocks[0].translation == "こんにちは"
 
 
-def test_retranslate_all_with_new_target_code(qapp, make_overlay):
-    overlay, _service, provider, _ocr, cfg = make_overlay()
-    overlay.show_window()
-    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    overlay.retranslate_all("en")
-    assert cfg.target_language == "en"
-    assert wait_until(qapp, lambda: len(provider.calls) >= 2 and _all_done(overlay), 3.0)
-    assert "into English" in provider.calls[-1]["messages"][0]["content"]
-    assert "English" in overlay.target_button.text()
-
-
-def test_pause_button_stops_scanning_and_resume_picks_up_changes(qapp, make_overlay):
+def test_settings_reset_clears_results_without_auto_translation(qapp, make_overlay):
     overlay, _service, provider, ocr, _cfg = make_overlay()
     overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    overlay.pause_button.click()
-    assert overlay._user_paused is True
-    assert overlay._translator.paused is True
-    settle(qapp, 0.10)
-    calls_at_pause = ocr.calls
-    total_translations = len(provider.calls)
-    ocr.lines = [OcrLine("New sentence while paused", (0.1, 0.2, 0.6, 0.1), 0.99)]
-    settle(qapp, 0.18)
-    assert ocr.calls == calls_at_pause
-    assert len(provider.calls) == total_translations
-    assert overlay._blocks[0].source == "Hello world"
-    assert "已暂停扫描" in overlay._status_text
-
-    overlay.pause_button.click()
-    assert overlay._user_paused is False
-    assert wait_until(
-        qapp,
-        lambda: overlay._blocks[0].source == "New sentence while paused"
-        and overlay._blocks[0].status == "done",
-        3.0,
-    )
-    assert len(provider.calls) == total_translations + 1
-
-
-def test_hide_window_pauses_scanning_and_show_resumes(qapp, make_overlay):
-    overlay, _service, provider, ocr, _cfg = make_overlay()
-    overlay.show_window()
-    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    overlay.hide_window()
-    assert not overlay.isVisible()
-    assert overlay._translator.paused is True
-    settle(qapp, 0.08)
-    calls_at_hide = ocr.calls
-    ocr.lines = [OcrLine("Changed behind hidden window", (0.1, 0.3, 0.6, 0.1), 0.99)]
-    settle(qapp, 0.15)
-    assert ocr.calls == calls_at_hide
+    overlay.reset_for_settings()
+    settle(qapp, 0.1)
+    assert overlay._blocks == []
+    assert overlay.canvas._error == ""
+    assert "设置已更新" in overlay._status_text
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "翻译"
     assert len(provider.calls) == 1
+    assert ocr.calls == 1
 
+
+def test_duplicate_clicks_while_busy_are_ignored(qapp, make_overlay):
+    provider = FakeProvider(["a", "b"], delay=0.06)
+    overlay, _service, _provider, ocr, _cfg = make_overlay(provider)
     overlay.show_window()
-    assert overlay.isVisible()
-    assert wait_until(
-        qapp,
-        lambda: overlay._blocks
-        and overlay._blocks[0].source == "Changed behind hidden window"
-        and overlay._blocks[0].status == "done",
-        3.0,
-    )
-    assert len(provider.calls) == 2
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: overlay._translator.busy, 2.0)
+    assert not overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "翻译中…"
+    assert overlay.spinner._timer.isActive()
+    overlay.translate_now()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
+    assert ocr.calls == 1
+    assert len(provider.calls) == 1
+    assert overlay.translate_button.isEnabled()
 
 
 def test_copy_button_copies_all_done_translations(qapp, make_overlay):
     overlay, _service, _provider, _ocr, _cfg = make_overlay()
     overlay.show_window()
+    overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     overlay.copy_button.click()
     assert QGuiApplication.clipboard().text() == "你好，世界！"
@@ -240,30 +278,33 @@ def test_geometry_is_persisted_to_config_on_flush(qapp, make_overlay):
     changed = []
     overlay.configChanged.connect(lambda: changed.append(True))
     overlay.show_window()
-    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     settle(qapp, 0.04)  # let the singleShot enable geometry tracking
-    overlay.resize(500, 333)
+    overlay.resize(560, 333)
     overlay.move(123, 145)
     settle(qapp, 0.02)
     overlay.flush_geometry()
-    assert (cfg.window_width, cfg.window_height) == (500, 333)
+    assert (cfg.window_width, cfg.window_height) == (560, 333)
     assert (cfg.window_x, cfg.window_y) == (123, 145)
     assert changed
 
 
 def test_apply_config_updates_result_opacity_and_target_label(qapp, make_overlay):
-    overlay, _service, provider, _ocr, cfg = make_overlay()
+    overlay, _service, provider, ocr, cfg = make_overlay()
     overlay.apply_config(replace(cfg, result_opacity=42, target_language="ko"))
     assert overlay.canvas._result_opacity == 42
     assert "한국어" in overlay.target_button.text()
     assert provider.calls == []
+    assert ocr.calls == 0
 
 
-def test_keyboard_shortcuts_hide_and_copy(qapp, make_overlay):
-    overlay, _service, _provider, _ocr, _cfg = make_overlay()
+def test_keyboard_shortcuts_translate_copy_and_hide(qapp, make_overlay):
+    overlay, _service, provider, ocr, _cfg = make_overlay()
     overlay.show_window()
+    settle(qapp, 0.04)
+    QTest.keyClick(overlay, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    settle(qapp, 0.03)
+    assert ocr.calls == 1
+    assert len(provider.calls) == 1
     QTest.keyClick(
         overlay,
         Qt.Key.Key_C,
@@ -274,12 +315,40 @@ def test_keyboard_shortcuts_hide_and_copy(qapp, make_overlay):
     QTest.keyClick(overlay, Qt.Key.Key_Escape)
     settle(qapp, 0.05)
     assert not overlay.isVisible()
+    assert len(provider.calls) == 1
 
 
-def test_custom_capture_fn_is_used_and_blinded_canvas_never_used(qapp, make_overlay):
-    overlay, _service, _provider, ocr, _cfg = make_overlay()
+def test_multiline_block_keeps_original_line_rects_for_font_matching(qapp, make_overlay):
+    sample = "Heading sample text"
+    lines = [
+        OcrLine(sample, (0.10, 0.10, 0.40, 0.070), 0.99),
+        OcrLine(sample, (0.10, 0.16, 0.40, 0.070), 0.99),
+        OcrLine(sample, (0.10, 0.34, 0.80, 0.110), 0.99),
+    ]
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=lines)
     overlay.show_window()
-    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
-    assert ocr.calls >= 1
-    assert overlay.canvas._blinded is False
-    assert overlay._capture_excluded is False  # offscreen platform has no HWND capture exclusion
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay, count=2), 3.0)
+    paragraph, heading = overlay._blocks
+    assert paragraph.source == f"{sample}\n{sample}"
+    assert paragraph.line_rects == (lines[0].rect, lines[1].rect)
+    assert heading.line_rects == (lines[2].rect,)
+    canvas_width = 500.0
+    canvas_height = 300.0
+    body_px = estimate_font_px(paragraph.source, paragraph.line_rects, canvas_width, canvas_height)
+    heading_px = estimate_font_px(heading.source, heading.line_rects, canvas_width, canvas_height)
+    # Heading text is the same string but twice as wide in the OCR box.
+    assert heading_px > body_px * 1.7
+    # Two body lines with identical OCR geometry receive the same translated size.
+    assert estimate_font_px(sample, (lines[0].rect,), canvas_width, canvas_height) == estimate_font_px(
+        sample, (lines[1].rect,), canvas_width, canvas_height
+    )
+    # The fallback height heuristic still respects headings if metrics fail.
+    assert ORIGINAL_FONT_FACTOR > 0
+
+
+def test_estimate_font_px_handles_missing_and_tiny_rects(qapp):
+    assert estimate_font_px("text", (), 300.0, 300.0) == 14
+    assert estimate_font_px("text", ((0, 0, 1, 0.0),), 300.0, 300.0) == 14
+    # Too narrow for width metrics: falls back to the height estimate, clamped.
+    assert estimate_font_px("x", ((0, 0, 0.01, 0.01),), 100.0, 100.0) >= 8

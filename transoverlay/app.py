@@ -198,7 +198,7 @@ class ApplicationController(QObject):
         self._save_config(show_error=True)
         self._update_tray_tooltip()
         if translation_changed:
-            self.overlay.retranslate_all(new_config.target_language)
+            self.overlay.reset_for_settings()
 
     def _on_overlay_config_changed(self) -> None:
         self._save_config(show_error=False)

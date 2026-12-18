@@ -115,6 +115,25 @@ QPushButton#glassPillButton::menu-indicator {
     image: none;
     width: 0px;
 }
+QPushButton#glassPrimaryButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4E7FFF, stop:1 #7A5CFF);
+    border: none;
+    border-radius: 9px;
+    padding: 2px 8px;
+    color: #FFFFFF;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#glassPrimaryButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6290FF, stop:1 #8E72FF);
+}
+QPushButton#glassPrimaryButton:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #426FE6, stop:1 #6A50E6);
+}
+QPushButton#glassPrimaryButton:disabled {
+    background: #25324C;
+    color: #9BAED1;
+}
 QLabel#liveBrandName {
     color: #FFFFFF;
     font-size: 13px;

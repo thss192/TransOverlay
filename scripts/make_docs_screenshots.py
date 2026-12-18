@@ -216,11 +216,9 @@ def render_overlay(app: QApplication, lines: list[OcrLine]):
         service,
         ocr_engine=_DemoOcr(lines),
         capture_fn=lambda: QImage(32, 32, QImage.Format.Format_RGB32),
-        scan_interval_ms=1_000_000,
-        retry_interval_ms=1_000_000,
-        ocr_error_interval_ms=1_000_000,
     )
     overlay.show_window()
+    overlay.translate_button.click()
     _pump(
         app,
         lambda: bool(overlay._blocks)

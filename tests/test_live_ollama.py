@@ -15,7 +15,7 @@ import pytest
 from tests.helpers import FakeOcrEngine, dummy_image, wait_until
 from transoverlay.ocr import OcrLine
 from transoverlay.providers.ollama import OllamaProvider
-from transoverlay.screen_translator import AutoTranslator
+from transoverlay.screen_translator import ScreenTranslator
 from transoverlay.workers import TranslationService
 
 pytestmark = pytest.mark.skipif(
@@ -33,17 +33,14 @@ def _translate_one_block(qapp, text: str, target_code: str) -> str:
     service = TranslationService(provider)
     ocr = FakeOcrEngine([OcrLine(text, (0.10, 0.20, 0.80, 0.10), 0.99)])
     errors: list[str] = []
-    translator = AutoTranslator(
+    translator = ScreenTranslator(
         service,
         ocr,
         lambda: dummy_image(),
         target_code=target_code,
-        scan_interval_ms=100000,
-        retry_interval_ms=100000,
-        ocr_error_interval_ms=100000,
     )
     translator.errorChanged.connect(errors.append)
-    translator.start()
+    translator.translate_now()
     try:
         assert wait_until(
             qapp,
@@ -55,7 +52,7 @@ def _translate_one_block(qapp, text: str, target_code: str) -> str:
         assert block.status == "done", errors[-1] if errors else block.error
         return block.translation
     finally:
-        translator.stop()
+        translator.cancel()
         service.cancel()
 
 

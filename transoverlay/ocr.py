@@ -35,6 +35,10 @@ class OcrBlock:
     text: str
     rect: tuple[float, float, float, float]
     confidence: float = 0.0
+    # Bounding boxes of the individual OCR lines that make up this block.
+    # The renderer uses their heights to reproduce the original font size and
+    # line layout on screen.
+    line_rects: tuple[tuple[float, float, float, float], ...] = ()
 
 
 class OcrError(Exception):
@@ -111,6 +115,7 @@ def group_lines_into_blocks(lines: list[OcrLine]) -> list[OcrBlock]:
                 text="\n".join(member.text for member in members),
                 rect=_clamp_rect((gx, gy, gx2 - gx, gy2 - gy)),
                 confidence=confidence,
+                line_rects=tuple(member.rect for member in members),
             )
         )
     blocks.sort(key=lambda block: (block.rect[1], block.rect[0]))

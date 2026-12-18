@@ -18,6 +18,7 @@ def test_wrapped_lines_join_into_one_paragraph_block():
     assert blocks[0].text == "First line\ncontinues here"
     assert blocks[0].rect == (0.10, 0.10, 0.50, 0.09)
     assert blocks[0].confidence == 0.99
+    assert blocks[0].line_rects == (lines[0].rect, lines[1].rect)
     assert blocks[1].text == "Second paragraph"
     assert blocks[1].rect == (0.10, 0.28, 0.50, 0.04)
 
