@@ -4,18 +4,21 @@ from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFontMetricsF, QGuiApplication
 from PySide6.QtTest import QTest
 
 from tests.helpers import FakeOcrEngine, FakeProvider, dummy_image, settle, wait_until
 from transoverlay.config import AppConfig
+from transoverlay.layout import (
+    ORIGINAL_FONT_FACTOR,
+    centered_block_ids,
+    estimate_font_px,
+    layout_translation_in_slots,
+    slot_font,
+)
 from transoverlay.ocr import OcrError, OcrLine
 from transoverlay.providers.base import TranslationError
-from transoverlay.ui.overlay import (
-    ORIGINAL_FONT_FACTOR,
-    TranslationOverlay,
-    estimate_font_px,
-)
+from transoverlay.ui.overlay import TranslationOverlay
 from transoverlay.workers import TranslationService
 
 DEFAULT_LINE = OcrLine("Hello world", (0.10, 0.20, 0.50, 0.10), 0.99)
@@ -353,28 +356,60 @@ def test_estimate_font_px_handles_missing_and_tiny_rects(qapp):
     assert estimate_font_px("x", ((0, 0, 0.01, 0.01),), 100.0, 100.0) >= 8
 
 
-def test_centered_blocks_detection_and_text_alignment(qapp, make_overlay):
+def test_centered_blocks_detection_and_slot_alignment(qapp, make_overlay):
     from transoverlay.screen_translator import BlockState
 
     overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=[])
     canvas = overlay.canvas
     canvas.set_blocks(
         [
-            BlockState(0, "body line one", (0.03, 0.40, 0.90, 0.05)),
-            BlockState(1, "body line two", (0.03, 0.46, 0.90, 0.05)),
-            BlockState(2, "Centred Title", (0.05, 0.02, 0.86, 0.05)),
-            BlockState(3, "Abstract", (0.42, 0.20, 0.16, 0.04)),
-            BlockState(4, "short left aligned tail", (0.03, 0.52, 0.50, 0.05)),
+            BlockState(
+                0,
+                "body line one\nbody line two",
+                (0.03, 0.40, 0.90, 0.11),
+                line_rects=((0.03, 0.40, 0.90, 0.05), (0.03, 0.46, 0.90, 0.05)),
+            ),
+            BlockState(1, "Centred Title", (0.07, 0.02, 0.86, 0.05)),
+            BlockState(2, "Abstract", (0.42, 0.20, 0.16, 0.04)),
+            BlockState(3, "short left aligned tail", (0.03, 0.52, 0.50, 0.05)),
         ]
     )
-    # Title / heading share the text-column centre and are narrower than the
-    # wide body blocks; a short left-aligned tail is not classified as centred.
-    assert canvas._centered_block_ids() == {2, 3}
-    layout, _ = canvas._build_text_layout("short", 20, 300)
-    centered_offsets = canvas._line_offsets(layout, 300, True)
-    left_offsets = canvas._line_offsets(layout, 300, False)
-    assert centered_offsets[0] > 0
-    assert left_offsets[0] == 0
+    # The body block's lines share a left edge; the title/heading sit at the
+    # page centre.  A short left-aligned tail is not centred.
+    assert centered_block_ids(canvas._blocks) == {1, 2}
+    centered = layout_translation_in_slots(
+        "短标题", (canvas._blocks[1].rect,), font_px=20, centered=True,
+        canvas_width=500, canvas_height=300,
+    )
+    assert centered.slots[0].centered is True
+    left = layout_translation_in_slots(
+        "短标题", (canvas._blocks[3].rect,), font_px=20, centered=False,
+        canvas_width=500, canvas_height=300,
+    )
+    assert left.slots[0].centered is False
+
+
+def test_centered_detection_distinguishes_title_from_ragged_body(qapp, make_overlay):
+    from transoverlay.screen_translator import BlockState
+
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=[])
+    title = BlockState(0, "A centered title", (0.066, 0.045, 0.865, 0.059))
+    body = BlockState(
+        1,
+        "wrapped body",
+        (0.056, 0.151, 0.846, 0.303),
+        line_rects=(
+            (0.056, 0.151, 0.846, 0.049),
+            (0.058, 0.218, 0.810, 0.045),
+            (0.058, 0.281, 0.789, 0.045),
+            (0.057, 0.345, 0.713, 0.045),
+            (0.057, 0.408, 0.722, 0.047),
+        ),
+    )
+    overlay.canvas.set_blocks([title, body])
+    # Regression from the real desktop run: the body block was slightly
+    # narrower than the title and got wrongly centred while the title was not.
+    assert centered_block_ids(overlay.canvas._blocks) == {0}
 
 
 def test_tile_bands_cover_tall_regions_with_overlap():
@@ -387,16 +422,62 @@ def test_tile_bands_cover_tall_regions_with_overlap():
     assert _tile_bands(500) == [(0, 380), (120, 500)]
 
 
-def test_wrapped_translation_lines_have_distinct_vertical_positions(qapp, make_overlay):
-    """Regression: QTextLayout left every line at y=0, squeezing text into one row."""
+def test_translation_is_split_across_independent_source_line_slots(qapp):
+    rects = (
+        (0.05, 0.20, 0.80, 0.08),
+        (0.05, 0.30, 0.80, 0.08),
+        (0.05, 0.40, 0.80, 0.08),
+        (0.05, 0.50, 0.80, 0.08),
+    )
+    translation = "敏捷的棕色狐狸跳过了懒狗。每天的小步汇聚成大的改变。开源工具让日常工作更加轻松。"
+    result = layout_translation_in_slots(
+        translation, rects, font_px=20, centered=False,
+        canvas_width=800, canvas_height=600,
+    )
+    # One render slot per original visual line; not one paragraph-wide box.
+    assert len(result.slots) == len(rects)
+    assert [slot.rect for slot in result.slots] == list(rects)
+    assert all(slot.rect == rect for slot, rect in zip(result.slots, rects))
+    assert result.font_px == 20
+    # All text is preserved, flows in reading order, and each slot stays inside
+    # the width of its own original line.
+    assert "".join(slot.text for slot in result.slots).replace(" ", "") == translation.replace(" ", "")
+    assert sum(bool(slot.text) for slot in result.slots) >= 2
+    for slot in result.slots:
+        assert "\n" not in slot.text
+        if slot.text:
+            advance = QFontMetricsF(slot_font(slot.font_px)).horizontalAdvance(slot.text)
+            assert advance <= slot.rect[2] * 800 + 1e-6
 
-    overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=[])
-    canvas = overlay.canvas
-    text = "这是一段很长的译文，用来验证自动换行之后每一行都有自己的纵向位置，而不是全部重叠在顶部同一行。" * 2
-    layout, total_height = canvas._build_text_layout(text, 20, 220.0)
-    assert layout.lineCount() > 1
-    ys = [layout.lineAt(index).y() for index in range(layout.lineCount())]
-    assert ys[0] == 0.0
-    assert len(set(ys)) == len(ys)
-    assert all(ys[index + 1] > ys[index] for index in range(len(ys) - 1))
-    assert total_height > 0
+
+def test_translation_shrinks_uniformly_and_never_loses_text(qapp):
+    rects = (
+        (0.05, 0.20, 0.35, 0.08),
+        (0.05, 0.30, 0.35, 0.08),
+    )
+    translation = "这是一段明显比原文长得多的译文。" * 8
+    result = layout_translation_in_slots(
+        translation, rects, font_px=24, centered=False,
+        canvas_width=800, canvas_height=600,
+    )
+    assert result.shrunk is True
+    assert result.font_px < 24
+    assert all(slot.font_px == result.font_px for slot in result.slots)
+    assert "".join(slot.text for slot in result.slots).replace(" ", "") == translation.replace(" ", "")
+
+
+def test_overlay_canvas_renders_each_slot_separately(qapp, make_overlay):
+    lines = [
+        OcrLine("First line of the paragraph.", (0.05, 0.20, 0.80, 0.08), 0.99),
+        OcrLine("Second line of the paragraph.", (0.05, 0.30, 0.80, 0.08), 0.99),
+    ]
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(
+        lines=lines, provider=FakeProvider(pieces=("这是第一行译文。这是第二行译文。",))
+    )
+    overlay.show_window()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
+    slots = overlay.canvas.render_slots()
+    assert len(slots) == 2
+    assert [slot.rect for slot in slots] == [line.rect for line in lines]
+    assert slots[0].slot_id == 0 and slots[1].slot_id == 1

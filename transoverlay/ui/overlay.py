@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -28,8 +27,6 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QShortcut,
-    QTextLayout,
-    QTextOption,
 )
 from PySide6.QtWidgets import (
     QHBoxLayout,
@@ -48,6 +45,12 @@ from ..config import (
     MIN_WINDOW_WIDTH,
     AppConfig,
 )
+from ..layout import (
+    centered_block_ids,
+    estimate_font_px,
+    layout_translation_in_slots,
+    slot_font,
+)
 from ..ocr import RapidOcrEngine
 from ..screen_translator import BlockState, ScreenTranslator
 from ..workers import TranslationService
@@ -59,9 +62,6 @@ logger = logging.getLogger(__name__)
 TOOLBAR_HEIGHT = 36
 GEOMETRY_SAVE_DELAY_MS = 350
 COPY_FEEDBACK_MS = 1600
-ORIGINAL_FONT_FACTOR = 0.88
-FONT_WIDTH_CALIBRATION = 0.95
-MIN_RENDER_FONT_PX = 8
 
 _STATUS_COLORS = {
     "busy": "#D9E5FB",
@@ -81,67 +81,6 @@ def _target_menu_text(code: str) -> str:
     if code == languages.AUTO:
         return "自动（中文 → 英文 / 其他 → 简体中文）"
     return languages.target_label(code)
-
-
-def _contains_cjk(text: str) -> bool:
-    for ch in text:
-        cp = ord(ch)
-        if (
-            0x3040 <= cp <= 0x30FF
-            or 0x3400 <= cp <= 0x4DBF
-            or 0x4E00 <= cp <= 0x9FFF
-            or 0xAC00 <= cp <= 0xD7AF
-        ):
-            return True
-    return False
-
-
-@lru_cache(maxsize=512)
-def _reference_advance_at_100(text: str, cjk: bool) -> float:
-    font = QFont("Microsoft YaHei UI" if cjk else "Segoe UI")
-    font.setPixelSize(100)
-    return QFontMetricsF(font).horizontalAdvance(text)
-
-
-def estimate_font_px(
-    text: str,
-    line_rects: tuple[tuple[float, float, float, float], ...],
-    canvas_width: float,
-    canvas_height: float,
-) -> int:
-    """Estimate the original nominal font size for one OCR paragraph.
-
-    The OCR box width scales with the length of the recognised text.  Laying
-    the same text out with a reference UI font at 100 px and comparing widths
-    gives a far more stable size than box height (which varies with ascenders,
-    descenders and OCR padding).  Equal-size lines therefore get equal
-    translated sizes, while headings stay bigger than body text.  A height
-    heuristic is kept as a fallback when metrics are unavailable.
-    """
-    rects = [rect for rect in line_rects if rect[2] > 0 and rect[3] > 0]
-    fallback_heights = sorted(rect[3] * canvas_height for rect in rects)
-    fallback = (
-        max(MIN_RENDER_FONT_PX, round(fallback_heights[len(fallback_heights) // 2] * ORIGINAL_FONT_FACTOR))
-        if fallback_heights
-        else 14
-    )
-    if not rects:
-        return fallback
-    lines = [line.strip() for line in text.split("\n") if line.strip()]
-    estimates: list[float] = []
-    for line_text, rect in zip(lines, rects):
-        box_width = rect[2] * canvas_width
-        if box_width < 4 or not line_text:
-            continue
-        advance = _reference_advance_at_100(line_text, _contains_cjk(line_text))
-        if advance <= 1:
-            continue
-        estimates.append(box_width * 100.0 / advance * FONT_WIDTH_CALIBRATION)
-    if not estimates:
-        return fallback
-    estimates.sort()
-    median = estimates[len(estimates) // 2]
-    return max(MIN_RENDER_FONT_PX, round(median))
 
 
 class _Toolbar(QWidget):
@@ -201,7 +140,7 @@ class TranslationCanvas(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 9, 9)
 
-        centered = self._centered_block_ids()
+        centered = centered_block_ids(self._blocks)
         for block in self._blocks:
             self._paint_block(painter, block, centered=block.block_id in centered)
 
@@ -234,34 +173,26 @@ class TranslationCanvas(QWidget):
             )
         painter.end()
 
-    def _centered_block_ids(self) -> set[int]:
-        """Detect centre-aligned headings/authors from page geometry.
-
-        Body lines span nearly the full text column; centred title/author/
-        heading blocks are narrower but share the text column's horizontal
-        centre.  This lets translated headings stay centred instead of being
-        left-aligned at the original glyph start.
-        """
-        blocks = self._blocks
-        if not blocks:
-            return set()
-        max_width = max(block.rect[2] for block in blocks)
-        if max_width <= 0:
-            return set()
-        wide_centres = sorted(
-            block.rect[0] + block.rect[2] / 2.0
-            for block in blocks
-            if block.rect[2] >= 0.8 * max_width
-        )
-        if not wide_centres:
-            return set()
-        content_centre = wide_centres[len(wide_centres) // 2]
-        result = set()
-        for block in blocks:
-            block_centre = block.rect[0] + block.rect[2] / 2.0
-            if block.rect[2] < 0.985 * max_width and abs(block_centre - content_centre) <= 0.025:
-                result.add(block.block_id)
-        return result
+    def render_slots(self):
+        """Return the independent per-line render slots for the current blocks."""
+        width, height = float(self.width()), float(self.height())
+        centered = centered_block_ids(self._blocks)
+        output = []
+        for block in self._blocks:
+            if not block.translation.strip():
+                continue
+            line_rects = block.line_rects or (block.rect,)
+            font_px = estimate_font_px(block.source, line_rects, width, height)
+            result = layout_translation_in_slots(
+                block.translation,
+                line_rects,
+                font_px=font_px,
+                centered=block.block_id in centered,
+                canvas_width=width,
+                canvas_height=height,
+            )
+            output.extend(result.slots)
+        return output
 
     def _paint_block(self, painter: QPainter, block: BlockState, centered: bool = False) -> None:
         width, height = float(self.width()), float(self.height())
@@ -270,90 +201,54 @@ class TranslationCanvas(QWidget):
         if rect.width() <= 2 or rect.height() <= 2:
             return
         if block.translation:
-            font_px = estimate_font_px(
-                block.source,
-                block.line_rects or (block.rect,),
-                width,
-                height,
+            line_rects = block.line_rects or (block.rect,)
+            font_px = estimate_font_px(block.source, line_rects, width, height)
+            slot_layout = layout_translation_in_slots(
+                block.translation,
+                line_rects,
+                font_px=font_px,
+                centered=centered,
+                canvas_width=width,
+                canvas_height=height,
             )
-            layout, total_height = self._build_text_layout(block.translation, font_px, rect.width())
-            # Keep the estimated original size whenever possible.  Only shrink
-            # when a much longer translation would otherwise spill far outside
-            # the original paragraph's vertical area.
-            tolerance = max(6.0, rect.height() * 0.25)
-            while total_height > rect.height() + tolerance and font_px > MIN_RENDER_FONT_PX:
-                font_px -= 1
-                layout, total_height = self._build_text_layout(block.translation, font_px, rect.width())
-            if len(block.line_rects) >= 2:
-                # Multi-line paragraphs keep their original top edge.
-                top = rect.top()
-            else:
-                top = rect.center().y() - total_height / 2.0
-            box_top = min(rect.top(), top) - 1.0
-            box_bottom = max(rect.bottom(), top + total_height) + 1.0
-            background = QRectF(rect.x() - 2.0, box_top, rect.width() + 4.0, box_bottom - box_top)
-            if block.status == "translating":
-                border = QColor(125, 165, 255, 200)
-            else:
-                border = QColor(176, 198, 255, 80)
-            painter.setPen(QPen(border, 1.0))
-            # Always fully opaque: the backing and the translated lines are one
-            # unit, fully covering the original text underneath.
-            painter.setBrush(QColor(8, 12, 21))
-            painter.drawRoundedRect(background, 4, 4)
-            painter.setPen(QColor("#F7FAFF"))
-            offsets = self._line_offsets(layout, rect.width(), centered)
-            line_top = 0.0
-            for line_index in range(layout.lineCount()):
-                line = layout.lineAt(line_index)
-                line.draw(
-                    painter,
-                    QPointF(rect.x() + offsets[line_index], top + line_top),
+            border = (
+                QColor(125, 165, 255, 180)
+                if block.status == "translating"
+                else QColor(176, 198, 255, 70)
+            )
+            for slot in slot_layout.slots:
+                sx, sy, sw, sh = slot.rect
+                slot_rect = QRectF(sx * width, sy * height, sw * width, sh * height)
+                if slot_rect.width() <= 2 or slot_rect.height() <= 2:
+                    continue
+                # One opaque backing per source line slot.  It is derived only
+                # from this slot's rectangle, never from a paragraph union.
+                background = slot_rect.adjusted(-1.2, -1.0, 1.2, 1.0)
+                painter.setPen(QPen(border, 0.8))
+                painter.setBrush(QColor(8, 12, 21))
+                painter.drawRoundedRect(background, 3.0, 3.0)
+                if not slot.text:
+                    continue
+                painter.setPen(QColor("#F7FAFF"))
+                painter.setFont(slot_font(slot.font_px))
+                flags = Qt.AlignmentFlag.AlignVCenter | (
+                    Qt.AlignmentFlag.AlignHCenter if centered else Qt.AlignmentFlag.AlignLeft
                 )
-                line_top += line.height()
+                painter.drawText(slot_rect.adjusted(1.0, 0.0, -1.0, 0.0), int(flags), slot.text)
             return
-        if block.status in ("pending", "translating"):
-            pen = QPen(QColor(123, 160, 255, 170), 1.1, Qt.PenStyle.DashLine)
-            pen.setDashPattern([4, 3])
-            painter.setPen(pen)
-            painter.setBrush(QColor(110, 150, 255, 24))
-            painter.drawRoundedRect(rect, 5, 5)
-        elif block.status == "error":
-            painter.setPen(QPen(QColor(255, 130, 142, 190), 1.2))
-            painter.setBrush(QColor(255, 100, 115, 25))
-            painter.drawRoundedRect(rect, 5, 5)
-
-    def _line_offsets(self, layout: QTextLayout, width: float, centered: bool) -> list[float]:
-        """Horizontal offsets that centre each line inside ``width``."""
-        if not centered:
-            return [0.0] * layout.lineCount()
-        return [
-            max(0.0, (width - layout.lineAt(index).naturalTextWidth()) / 2.0)
-            for index in range(layout.lineCount())
-        ]
-
-    def _build_text_layout(self, text: str, pixel_size: int, width: float):
-        font = QFont(self._font_family)
-        font.setPixelSize(pixel_size)
-        font.setWeight(QFont.Weight.Medium)
-        layout = QTextLayout(text, font)
-        option = QTextOption()
-        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        layout.setTextOption(option)
-        layout.beginLayout()
-        total_height = 0.0
-        while True:
-            line = layout.createLine()
-            if not line.isValid():
-                break
-            line.setLineWidth(width)
-            # QTextLayout does not assign explicit vertical positions here in
-            # PySide6 (line.y() stayed 0 for every line), which made all wrapped
-            # lines paint on top of each other.  Position each line ourselves.
-            line.setPosition(QPointF(0.0, total_height))
-            total_height += line.height()
-        layout.endLayout()
-        return layout, total_height
+        for slot_rect in block.line_rects or (block.rect,):
+            sx, sy, sw, sh = slot_rect
+            line_rect = QRectF(sx * width, sy * height, sw * width, sh * height)
+            if block.status in ("pending", "translating"):
+                pen = QPen(QColor(123, 160, 255, 170), 1.1, Qt.PenStyle.DashLine)
+                pen.setDashPattern([4, 3])
+                painter.setPen(pen)
+                painter.setBrush(QColor(110, 150, 255, 24))
+                painter.drawRoundedRect(line_rect, 4, 4)
+            elif block.status == "error":
+                painter.setPen(QPen(QColor(255, 130, 142, 190), 1.2))
+                painter.setBrush(QColor(255, 100, 115, 25))
+                painter.drawRoundedRect(line_rect, 4, 4)
 
     def _paint_boxed_text(
         self,

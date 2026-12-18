@@ -34,6 +34,7 @@ class BlockState:
     error: str = ""
     confidence: float = 0.0
     line_rects: tuple[tuple[float, float, float, float], ...] = ()
+    line_texts: tuple[str, ...] = ()
 
 
 class ScreenTranslator(QObject):
@@ -186,6 +187,7 @@ class ScreenTranslator(QObject):
                     rect=block.rect,
                     confidence=block.confidence,
                     line_rects=block.line_rects,
+                    line_texts=block.line_texts,
                 )
             )
         self._blocks = states
