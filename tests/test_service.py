@@ -152,6 +152,17 @@ def test_replace_active_false_allows_overlapping_requests(qapp):
     assert len(provider.calls) == 3
 
 
+def test_runaway_model_output_is_stopped_and_reported(qapp):
+    provider = FakeProvider(["1234", "5678", "9012"])
+    service = TranslationService(provider)
+    recorder = Recorder(service)
+    rid = service.translate("Contents", "auto", max_output_chars=6)
+    assert wait_until(qapp, lambda: recorder.terminal(rid) is not None, 3.0)
+    assert recorder.terminal(rid)[0] == "failed"
+    assert "模型输出失控" in recorder.terminal(rid)[2]
+    assert len(recorder.text(rid)) <= 6
+
+
 def test_set_provider_cancels_current_request(qapp):
     provider = FakeProvider(["a", "b", "c"], delay=0.05)
     service = TranslationService(provider)

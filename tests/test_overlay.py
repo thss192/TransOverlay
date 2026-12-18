@@ -562,3 +562,17 @@ def test_translation_visibility_toggle_after_translation(qapp, make_overlay):
     overlay.reset_for_settings()
     assert not overlay.show_translation_button.isVisible()
     assert overlay.canvas._show_blocks is True
+
+
+def test_punctuation_and_number_only_ocr_blocks_are_not_sent_to_model(qapp, make_overlay):
+    lines = [
+        OcrLine("9", (0.85, 0.10, 0.02, 0.02), 0.99),
+        OcrLine(".17", (0.84, 0.15, 0.03, 0.02), 0.99),
+        OcrLine("Hello world", (0.10, 0.40, 0.50, 0.06), 0.99),
+    ]
+    overlay, _service, provider, _ocr, _cfg = make_overlay(lines=lines)
+    overlay.show_window()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay, count=1), 3.0)
+    assert [block.source for block in overlay._blocks] == ["Hello world"]
+    assert len(provider.calls) == 1

@@ -10,6 +10,11 @@ _THINK_CLOSE = "</think>"
 _BULLET_RE = re.compile(r"^\s*([•●▪◦·∙‣])\s*")
 
 
+def has_translatable_text(text: str) -> bool:
+    """Whether OCR found actual words rather than only numbers/punctuation."""
+    return any(char.isalpha() for char in text)
+
+
 def prepare_translation_source(lines: Iterable[str]) -> str:
     """Join OCR visual lines into one clean paragraph/list-item for the LLM.
 

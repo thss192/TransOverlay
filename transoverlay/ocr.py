@@ -29,7 +29,9 @@ TILE_OVERLAP = 50
 MIN_CONFIDENCE = 0.4
 LINE_GAP_FACTOR = 0.8
 HORIZONTAL_OVERLAP_RATIO = 0.35
-_NEW_UNIT_RE = re.compile(r"^\s*(?:[•●▪◦·∙‣\-–—*]|\d{1,2}[\.、)]|[A-Za-z][\.\)])\s+")
+_NEW_UNIT_RE = re.compile(
+    r"^\s*(?:[•●▪◦·∙‣–—*]\s*|-\s+|\d+(?:\.\d+)*[\.、)]\s*(?=[A-Za-z\u4e00-\u9fff])|[A-Za-z][\.\)]\s+)"
+)
 _TERMINAL_RE = re.compile(r"[\.!?。！？:：]\s*$")
 _ROW_FRAGMENT_RE = re.compile(
     r"^\s*[\[\(（]?\s*[0-9一二三四五六七八九十]+\s*[\]\)）]?[.,，。;；、]*\s*$"

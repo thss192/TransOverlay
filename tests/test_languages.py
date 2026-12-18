@@ -73,7 +73,8 @@ def test_chinese_prompt_has_terminology_and_structure_rules():
     assert "composability = 可组合性" in system
     assert "Never translate composability as 可复用性" in system
     assert "Do not add numbering" in system
-    assert "citations such as [4]" in system
+    assert "without adding new reference numbers" in system
+    assert "[4], [5], [6]" not in system
     assert "Do not invent" in system
     other, _resolved = languages.build_messages("composability", "ja")
     assert "可组合性" not in other[0]["content"]

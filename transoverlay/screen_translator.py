@@ -20,7 +20,7 @@ from PySide6.QtGui import QImage
 
 from .layout import centered_block_ids
 from .ocr import OcrBlock, OcrError, group_lines_into_blocks
-from .textproc import prepare_translation_source
+from .textproc import has_translatable_text, prepare_translation_source
 from .workers import TranslationService
 
 logger = logging.getLogger(__name__)
@@ -182,6 +182,12 @@ class ScreenTranslator(QObject):
             source = prepare_translation_source(
                 block.line_texts or block.text.splitlines()
             ).strip()
+            if not has_translatable_text(source):
+                # Page numbers, dot-leader runs and punctuation-only OCR
+                # fragments are not translation units.  Sending a bare "9" or
+                # ".17" can make a tiny model emit endless reference-number
+                # lists; leave those original pixels untouched.
+                continue
             if len(source) > self._max_block_chars:
                 source = source[: self._max_block_chars].rstrip()
             states.append(
@@ -252,7 +258,10 @@ class ScreenTranslator(QObject):
             block.translation = ""
             block.error = ""
             request_id = self._service.translate(
-                block.source, self._target_code, replace_active=False
+                block.source,
+                self._target_code,
+                replace_active=False,
+                max_output_chars=max(160, min(4000, len(block.source) * 6 + 64)),
             )
             self._active[request_id] = index
             self._drafts[request_id] = ""

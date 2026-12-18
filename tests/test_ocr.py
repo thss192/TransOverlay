@@ -127,3 +127,15 @@ def test_suspicious_gap_detection_distinguishes_missing_line_from_tight_paragrap
     gapped = [entry(100), entry(133), entry(204), entry(237)]
     assert _has_suspicious_gap(tight, 660) is False
     assert _has_suspicious_gap(gapped, 660) is True
+
+
+def test_numbered_table_of_contents_lines_split_even_without_spaces():
+    lines = [
+        line("1.1.Dimensions of Composability", 0.11, 0.10, 0.30, 0.02),
+        line("1.2.MotivatingExamples", 0.11, 0.125, 0.22, 0.02),
+        line("1.2.1. Plugin Systems", 0.14, 0.15, 0.20, 0.02),
+        line("1.2.2. Self-Evolving Agent Harnesses", 0.14, 0.175, 0.34, 0.02),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 4
+    assert [block.line_texts for block in blocks] == [(line_item.text,) for line_item in lines]

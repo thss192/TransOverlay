@@ -107,7 +107,7 @@ Translate the user's text into {target}.
 Rules:
 - Translate the meaning naturally and idiomatically, keeping the original tone.
 - Preserve the source structure: paragraph/list-item boundaries, bullet markers, headings, and existing numbering. Do not add numbering, bullets, or headings that are not present in the source.
-- Keep inline citations such as [4], [5], [6], URLs, numbers, code, and proper nouns intact. Do not detach a citation from the sentence it belongs to.
+- Keep citation/reference markers attached to the sentence they belong to; preserve bracketed citations, URLs, numbers, code, and proper nouns intact without adding new reference numbers.
 - Do not invent, complete, or explain missing words. Translate only the text you were given; never add new content.
 - Output ONLY the translation. Do not add explanations, notes, labels, prefixes, romanization, or quotation marks.
 - If the text is already in {target}, return it unchanged.

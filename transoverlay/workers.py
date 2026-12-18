@@ -56,7 +56,14 @@ class TranslationService(QObject):
         for cancel in cancels:
             cancel.set()
 
-    def translate(self, text: str, target_code: str, *, replace_active: bool = True) -> int:
+    def translate(
+        self,
+        text: str,
+        target_code: str,
+        *,
+        replace_active: bool = True,
+        max_output_chars: int | None = None,
+    ) -> int:
         """Start a translation request and return its id.
 
         ``replace_active`` keeps the historical single-request behaviour: a
@@ -76,7 +83,7 @@ class TranslationService(QObject):
             provider = self._provider
         thread = threading.Thread(
             target=self._run,
-            args=(request_id, provider, text, target_code, cancel),
+            args=(request_id, provider, text, target_code, cancel, max_output_chars),
             name=f"TransOverlayTranslate-{request_id}",
             daemon=True,
         )
@@ -94,6 +101,7 @@ class TranslationService(QObject):
         text: str,
         target_code: str,
         cancel: threading.Event,
+        max_output_chars: int | None,
     ) -> None:
         started = time.perf_counter()
         try:
@@ -111,10 +119,18 @@ class TranslationService(QObject):
                 resolved_target,
             )
             produced = False
+            produced_chars = 0
             raw_chunks = provider.chat_stream(model, messages, cancel)
             for piece in strip_reasoning_stream(raw_chunks):
                 if cancel.is_set():
                     raise TranslationCancelled()
+                produced_chars += len(piece)
+                if max_output_chars is not None and produced_chars > max_output_chars:
+                    cancel.set()
+                    raise TranslationError(
+                        "模型输出失控",
+                        "模型输出的长度远超原文，已自动停止这次翻译。请重试，或换用更稳定的非推理模型。",
+                    )
                 self.delta.emit(request_id, piece)
                 if piece.strip():
                     produced = True
