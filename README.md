@@ -2,7 +2,7 @@
 
 **Windows 透明悬浮窗屏幕翻译：点击「翻译」，本地 OCR 识别窗口背后的屏幕文字，再用本地模型把译文原位覆盖回原文字的位置。**
 
-悬浮窗主体完全透明，只保留一条可拖动的工具栏和译文块。把窗口盖在网页、PDF、图片、聊天或视频文字上，点一下工具栏上的 **翻译** 按钮，程序抓取该区域背后的屏幕画面，识别文字并调用本机 [Ollama](https://ollama.com/) 翻译。不会后台自动扫描，也不会自动重译——只有点击按钮才会翻译一次。
+悬浮窗主体完全透明，只保留一条可拖动的工具栏和译文块。把窗口盖在网页、PDF、图片、聊天或视频文字上，点一下工具栏上的 **翻译** 按钮，程序抓取该区域背后的屏幕画面，识别文字并调用本机 [Ollama](https://ollama.com/)（或用户自行配置的 OpenAI 兼容远程 API）翻译。不会后台自动扫描，也不会自动重译——只有点击按钮才会翻译一次。
 
 ![TransOverlay 屏幕透明翻译窗口](docs/screenshot.png)
 
@@ -73,7 +73,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m transoverlay
 ```
 
-启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.7.1-win64.zip](dist/TransOverlay-0.7.1-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.7.1/TransOverlay.exe)。
+启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.8.0-win64.zip](dist/TransOverlay-0.8.0-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.8.0/TransOverlay.exe)。
 
 RapidOCR 在第一次点击「翻译」时初始化（通常 1–3 秒），期间工具栏显示「正在识别窗口背面的屏幕文字…」。之后每轮 OCR 通常 1–5 秒，取决于画布大小和 CPU 速度；OCR 与网络请求都在后台线程，界面不冻结。只有点击按钮才产生一次新的识别/翻译。
 
@@ -292,6 +292,21 @@ v0.6.4 截图中最后一段末尾的 `that appear, disappear, or change identit
 
 在当前低完整性环境实测（源码运行、非 frozen）：`config_dir()` 回退到 `%TEMP%\dsh-…\TransOverlay`，`ConfigStore.save()` 成功并能读回；打包 exe 运行后会优先用 exe 父级的 `TransOverlay-data\config.json`，且该共享目录在替换版本文件夹后仍保留。正常权限的桌面进程不受影响，仍写 `%APPDATA%\TransOverlay\config.json`。
 
+### v0.8.0：模型/Ollama 安装向导与远程 API
+
+启动约 0.7 秒后在后台探测当前后端。只要当前后端没准备好（Ollama 连不上、没有任何模型、设置中指定的模型未安装，或已选择远程 API 但没有可用密钥），且本次会话尚未检查过，就弹出「模型设置向导」；用户点「暂时关闭」后本次会话不再反复弹。托盘菜单新增「模型设置向导…」，设置窗口顶部也会显示「当前翻译后端」并提供「切换后端 / 模型设置向导…」按钮。
+
+向导按检测结果处理：
+
+- **未安装 Ollama**：显示官方下载页按钮（`https://ollama.com/download/windows`），并列出「下载安装 → 启动 → 回来重新检测」步骤。程序不会静默下载或运行系统安装程序，也不会要求管理员权限。
+- **已安装但未运行**：自动通过 `%LOCALAPPDATA%`、`%ProgramFiles%` 等位置找到 `ollama.exe`，提供「启动 Ollama」按钮：有 `ollama app.exe` 就启动托盘应用，否则后台启动 `ollama serve`；约 1.8 秒后自动重新检测，用户也可随时点「重新检测」。
+- **Ollama 已连接但没有模型**：显示 `qwen2.5:0.5b`（约 0.4 GB）/ `qwen2.5:3b`（约 2 GB，推荐默认）/ `qwen2.5:7b`（约 4.7 GB）三个推荐模型；点击「下载所选模型」后调用 Ollama 的 `POST /api/pull` 流式下载，显示已下载/总大小、百分比与状态（读取清单、下载、校验、写入清单、完成），可取消；下载成功后自动把设置模型设为该模型，点「完成，开始使用」。
+- **设置里指定了未安装的模型**：即使已安装其他模型，也会显示缺少该模型并允许下载它。
+- **远程 API**：向导里可切换到 OpenAI 兼容的 Chat Completions 服务，预设 DeepSeek（`https://api.deepseek.com/v1` / `deepseek-chat`）、OpenAI（`https://api.openai.com/v1` / `gpt-4o-mini`）或自定义 Base URL/模型名，并填写 API Key。点击「测试连接并保存」会先请求 `/models`（带 Bearer 密钥）验证并列出模型，成功后才切换后端。支持流式 SSE、取消、401/403 密钥错误、404 地址/模型错误、429 限流、5xx 与超时提示。远程 API 模式下向导明确提示：需要翻译的原文会发送到用户填写的服务商；不会在后台主动联网。
+- **API Key 安全**：不写入 `config.json`，不写日志/错误提示；使用当前 Windows 用户的 DPAPI（`CryptProtectData`，附加应用熵）加密后保存到可写配置目录的 `api_key.dpapi`。输出日志只记录后端/模型，不记录密钥。在向导中切回本地 Ollama 并确认时会删除已保存的密钥；如要继续使用远程 API 需要重新填写。
+
+配置新增字段：`backend`（`ollama` / `openai`）、`remote_base_url`、`remote_model`；旧版 `config.json` 缺少这些字段时自动使用默认 `ollama` 后端。新测试覆盖：远程配置规范化与往返、DPAPI 密钥加密（密文不含明文、可清除）、本地 HTTP 测试服务器的 `/models` 与 SSE 流式对话、401 不泄露密钥、`/api/pull` 进度/错误/取消、向导 UI 的本地/远程面板。离线 **167** 项、开启真实 RapidOCR+Ollama 后 **171** 项全部通过。
+
 ### 论文 / 整页密排文字
 
 以单栏论文截图这类“大画布、密排衬线小字、居中标题/作者/摘要标题 + 长摘要段落”为例：
@@ -323,8 +338,11 @@ v0.6.4 截图中最后一段末尾的 `that appear, disappear, or change identit
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
+| `backend` | `ollama` | `ollama` = 本机 Ollama；`openai` = OpenAI 兼容远程 API |
 | `base_url` | `http://127.0.0.1:11434` | Ollama 根地址（末尾 `/api` 自动规范化） |
 | `model` | `""` | 空 = 自动选择；否则为模型名 |
+| `remote_base_url` | `https://api.deepseek.com/v1` | 远程 API 根地址（OpenAI 兼容） |
+| `remote_model` | `deepseek-chat` | 远程 API 模型名 |
 | `target_language` | `"auto"` | `auto` / `zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `fr` / `de` / `es` / `ru` |
 | `hotkey` | `"Alt+Shift+T"` | 显示/隐藏悬浮窗的全局快捷键 |
 | `max_source_chars` | `3000` | 单个 OCR 段落送入模型的最大字符数 |
@@ -412,7 +430,7 @@ TransOverlay/
 │  ├─ make_docs_screenshots.py      # 用真实控件重绘 README 截图
 │  └─ build.ps1                     # PyInstaller onedir 构建
 ├─ docs/                            # README 截图
-└─ tests/                           # 153 项离线测试 + 4 项可选真实环境测试
+└─ tests/                           # 167 项离线测试 + 4 项可选真实环境测试
 ```
 
 ## 开发与测试
@@ -422,7 +440,7 @@ TransOverlay/
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-默认运行 **153 项离线测试**（4 项真实环境测试跳过）：配置、配置目录不可写时的可写目录回退、语言方向与提示词（含中文术语约束）、快捷键、Ollama 流式解析/取消/错误、段落聚合与圆点/编号/缩进/句末标点边界、同排引用碎片归并、无空格编号目录项拆分、短编号标题与后续段落分离、`line_rects/line_texts`、字号估算、行槽拆分/整段文本不丢字、逐槽宽度适配、统一缩放、标点优先断行、居中/左对齐判别、高画布切条覆盖、OCR 可疑空档检测（忽略短标题和完整句后的段落间距，覆盖高 DPI 密排小空档）、纯数字/标点块不发送模型、模型输出失控保护、并发多请求与故障取消、取消忙碌翻译并清空在途块、× 退出请求、居中两行作者块按行翻译、最小化/恢复与任务栏窗口类型、译文/原文显示切换不重发请求、传统文本窗口的输入/空输入/错误/复制/返回信号、控制器在两种模式间切换、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
+默认运行 **167 项离线测试**（4 项真实环境测试跳过）：配置、配置目录不可写时的可写目录回退、远程后端配置与 URL 规范化、DPAPI API 密钥存储、OpenAI 兼容远程 `/models` 与 SSE 流式响应/401 错误不泄露密钥、Ollama `/api/pull` 进度/错误/取消、安装向导的本地/远程面板与设置入口、语言方向与提示词（含中文术语约束）、快捷键、Ollama 流式解析/取消/错误、段落聚合与圆点/编号/缩进/句末标点边界、同排引用碎片归并、无空格编号目录项拆分、短编号标题与后续段落分离、`line_rects/line_texts`、字号估算、行槽拆分/整段文本不丢字、逐槽宽度适配、统一缩放、标点优先断行、居中/左对齐判别、高画布切条覆盖、OCR 可疑空档检测（忽略短标题和完整句后的段落间距，覆盖高 DPI 密排小空档）、纯数字/标点块不发送模型、模型输出失控保护、并发多请求与故障取消、取消忙碌翻译并清空在途块、× 退出请求、居中两行作者块按行翻译、最小化/恢复与任务栏窗口类型、译文/原文显示切换不重发请求、传统文本窗口的输入/空输入/错误/复制/返回信号、控制器在两种模式间切换、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
 
 真实 OCR 测试（RapidOCR 识别渲染的中英文图片）：
 
@@ -439,7 +457,7 @@ $env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 也可以换成 qwen2.5:7b
 .\.venv\Scripts\python.exe -m pytest -q tests\test_live_ollama.py
 ```
 
-同时开启两项时，全部 **157 项测试通过**。
+同时开启两项时，全部 **171 项测试通过**。
 
 重新生成图标或截图（截图脚本需要 Windows 系统字体）：
 

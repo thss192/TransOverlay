@@ -12,6 +12,11 @@ from urllib.parse import urlsplit
 from .languages import AUTO, VALID_TARGET_CODES
 from .paths import config_dir
 from .providers.ollama import DEFAULT_BASE_URL
+from .providers.openai_compat import (
+    DEFAULT_REMOTE_BASE_URL,
+    DEFAULT_REMOTE_MODEL,
+    normalize_remote_base_url,
+)
 from .system.hotkeys import HotkeyError, parse_hotkey
 
 logger = logging.getLogger(__name__)
@@ -45,8 +50,11 @@ def normalize_base_url(value: str) -> str:
 
 @dataclass
 class AppConfig:
+    backend: str = "ollama"  # "ollama" or "openai" (OpenAI-compatible remote API)
     base_url: str = DEFAULT_BASE_URL
     model: str = ""
+    remote_base_url: str = DEFAULT_REMOTE_BASE_URL
+    remote_model: str = DEFAULT_REMOTE_MODEL
     target_language: str = AUTO
     hotkey: str = DEFAULT_HOTKEY
     max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS
@@ -66,6 +74,10 @@ def config_from_dict(raw: object) -> AppConfig:
     if not isinstance(raw, dict):
         return cfg
 
+    backend = raw.get("backend")
+    if isinstance(backend, str) and backend in ("ollama", "openai"):
+        cfg.backend = backend
+
     base_url = raw.get("base_url")
     if isinstance(base_url, str):
         try:
@@ -76,6 +88,16 @@ def config_from_dict(raw: object) -> AppConfig:
     model = raw.get("model")
     if isinstance(model, str):
         cfg.model = model.strip()[:200]
+
+    remote_base = raw.get("remote_base_url")
+    if isinstance(remote_base, str):
+        try:
+            cfg.remote_base_url = normalize_remote_base_url(remote_base)
+        except ValueError:
+            logger.warning("Ignoring invalid remote_base_url in saved config")
+    remote_model = raw.get("remote_model")
+    if isinstance(remote_model, str):
+        cfg.remote_model = remote_model.strip()[:200]
 
     target = raw.get("target_language")
     if isinstance(target, str) and target in VALID_TARGET_CODES:

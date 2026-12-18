@@ -61,6 +61,7 @@ class SettingsDialog(QDialog):
         if self._target_code not in languages.VALID_TARGET_CODES:
             self._target_code = languages.AUTO
         self._probe_started = False
+        self._wants_setup = False
         self._probe_id = 0
         self._models: list = []
         self._dragging = False
@@ -160,6 +161,25 @@ class SettingsDialog(QDialog):
         section_title = QLabel("本地模型服务", self.card)
         section_title.setObjectName("dialogSection")
         body.addWidget(section_title)
+
+        backend_row = QHBoxLayout()
+        backend_row.setContentsMargins(0, 0, 0, 0)
+        backend_row.setSpacing(8)
+        if self._config.backend == "openai":
+            backend_text = f"当前翻译后端：远程 API · {self._config.remote_model}"
+        else:
+            backend_text = "当前翻译后端：本机 Ollama"
+        self.backend_hint = QLabel(backend_text, self.card)
+        self.backend_hint.setObjectName("dialogSubtitle")
+        self.setup_button = QPushButton("切换后端 / 模型设置向导…", self.card)
+        self.setup_button.setObjectName("linkButton")
+        self.setup_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setup_button.setAutoDefault(False)
+        self.setup_button.clicked.connect(self._request_model_setup)
+        backend_row.addWidget(self.backend_hint)
+        backend_row.addStretch(1)
+        backend_row.addWidget(self.setup_button)
+        body.addLayout(backend_row)
 
         service_frame = QFrame(self.card)
         service_frame.setObjectName("sectionCard")
@@ -324,6 +344,13 @@ class SettingsDialog(QDialog):
             action.setText(prefix + _target_menu_label(code))
 
     # ------------------------------------------------------------- model probe
+    def _request_model_setup(self) -> None:
+        self._wants_setup = True
+        self.reject()
+
+    def wants_model_setup(self) -> bool:
+        return self._wants_setup
+
     def _set_probe_status(self, text: str, kind: str) -> None:
         colors = {
             "ok": "#6FDDA9",

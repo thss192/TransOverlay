@@ -146,3 +146,32 @@ def test_store_wrong_json_type_falls_back_to_defaults(tmp_path):
     path = tmp_path / "config.json"
     path.write_text("[1, 2, 3]", encoding="utf-8")
     assert ConfigStore(path).load() == AppConfig()
+
+
+def test_remote_backend_fields_roundtrip(tmp_path):
+    path = tmp_path / "config.json"
+    cfg = AppConfig(
+        backend="openai",
+        remote_base_url="https://api.example.com/v1",
+        remote_model="example-chat",
+    )
+    ConfigStore(path).save(cfg)
+    loaded = ConfigStore(path).load()
+    assert loaded.backend == "openai"
+    assert loaded.remote_base_url == "https://api.example.com/v1"
+    assert loaded.remote_model == "example-chat"
+
+
+def test_config_rejects_unknown_backend_and_bad_remote_fields():
+    cfg = config_from_dict(
+        {"backend": "evil", "remote_base_url": "ftp://bad", "remote_model": "  my-model  "}
+    )
+    assert cfg.backend == "ollama"
+    assert cfg.remote_base_url == "https://api.deepseek.com/v1"
+    assert cfg.remote_model == "my-model"
+
+
+def test_config_normalises_remote_base_url():
+    cfg = config_from_dict({"backend": "openai", "remote_base_url": "https://x.test/v1/chat/completions/"})
+    assert cfg.backend == "openai"
+    assert cfg.remote_base_url == "https://x.test/v1"

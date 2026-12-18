@@ -11,16 +11,20 @@ import logging
 import logging.handlers
 import os
 import sys
+import threading
 
-from PySide6.QtCore import QIODevice, QObject, QTimer
+from PySide6.QtCore import QIODevice, QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, __version__, paths
 from .config import AppConfig, ConfigStore
+from .providers.factory import build_provider
 from .providers.ollama import OllamaProvider
 from .system.hotkeys import HotkeyError, HotkeyListener
+from .system.secrets import SecretError, clear_api_key, load_api_key, save_api_key
 from .ui.icons import app_icon
+from .ui.model_setup import ModelSetupDialog
 from .ui.overlay import TranslationOverlay
 from .ui.settings import SettingsDialog
 from .ui.text_translate import TextTranslateWindow
@@ -28,6 +32,10 @@ from .ui.theme import apply_theme
 from .workers import TranslationService
 
 logger = logging.getLogger(__name__)
+
+
+class _ModelCheckBridge(QObject):
+    finished = Signal(bool)
 
 
 # --------------------------------------------------------------------- logging
@@ -135,6 +143,10 @@ class ApplicationController(QObject):
         self.text_dialog: TextTranslateWindow | None = None
         self._text_service: TranslationService | None = None
         self._overlay_target = config.target_language
+        self._setup_dialog_open = False
+        self._startup_check_done = False
+        self._model_check_bridge = _ModelCheckBridge(self)
+        self._model_check_bridge.finished.connect(self._on_model_check_finished)
 
         overlay.configChanged.connect(self._on_overlay_config_changed)
         overlay.settingsRequested.connect(self.open_settings)
@@ -158,6 +170,8 @@ class ApplicationController(QObject):
         menu.addSeparator()
         settings_action = menu.addAction("设置…")
         settings_action.triggered.connect(self.open_settings)
+        setup_action = menu.addAction("模型设置向导…")
+        setup_action.triggered.connect(self.open_model_setup)
         quit_action = menu.addAction("退出 TransOverlay")
         quit_action.triggered.connect(self.quit)
         tray.setContextMenu(menu)
@@ -234,12 +248,16 @@ class ApplicationController(QObject):
         self.overlay.flush_geometry()
         dialog = SettingsDialog(self.config)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        wants_setup = dialog.wants_model_setup()
         new_config = dialog.result_config()
         dialog.deleteLater()
+        if wants_setup:
+            self.open_model_setup()
+            return
         if accepted and new_config is not None:
             self._apply_settings(new_config)
 
-    def _apply_settings(self, new_config: AppConfig) -> None:
+    def _apply_settings(self, new_config: AppConfig, *, force_translation_refresh: bool = False) -> None:
         old = self.config
         hotkey_warning = ""
         if new_config.hotkey != old.hotkey:
@@ -261,12 +279,16 @@ class ApplicationController(QObject):
             )
 
         translation_changed = (
-            new_config.target_language != old.target_language
+            force_translation_refresh
+            or new_config.target_language != old.target_language
+            or new_config.backend != old.backend
             or new_config.base_url != old.base_url
             or new_config.model != old.model
+            or new_config.remote_base_url != old.remote_base_url
+            or new_config.remote_model != old.remote_model
         )
         if translation_changed:
-            provider = OllamaProvider(new_config.base_url, new_config.model)
+            provider = build_provider(new_config)
             self.service.set_provider(provider)
             if self._text_service is not None:
                 self._text_service.set_provider(provider)
@@ -279,6 +301,78 @@ class ApplicationController(QObject):
         self._update_tray_tooltip()
         if translation_changed:
             self.overlay.reset_for_settings()
+
+    # ---------------------------------------------------------- model setup
+    def start_startup_model_check(self) -> None:
+        """Open the setup guide lazily when the configured backend is not ready."""
+        if self._startup_check_done:
+            return
+        self._startup_check_done = True
+        if self.config.backend == "openai":
+            if not load_api_key():
+                QTimer.singleShot(0, self.open_model_setup)
+            return
+        provider = self.service.provider
+        if not isinstance(provider, OllamaProvider):
+            return
+        required = self.config.model.strip()
+
+        def work() -> None:
+            ok = False
+            try:
+                models = provider.list_models()
+                names = [model.name for model in models]
+                if required:
+                    ok = any(
+                        name == required
+                        or name == required + ":latest"
+                        or name.split(":", 1)[0] == required
+                        for name in names
+                    )
+                else:
+                    ok = bool(models)
+            except Exception:
+                logger.info("Model preflight failed; a setup guide will be offered", exc_info=True)
+                ok = False
+            try:
+                self._model_check_bridge.finished.emit(ok)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=work, name="TransOverlayModelPreflight", daemon=True).start()
+
+    def _on_model_check_finished(self, ok: bool) -> None:
+        if not ok and not self._setup_dialog_open:
+            self.open_model_setup()
+
+    def open_model_setup(self) -> None:
+        if self._setup_dialog_open:
+            return
+        self._setup_dialog_open = True
+        try:
+            dialog = ModelSetupDialog(self.config, load_api_key())
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            new_config = dialog.result_config()
+            api_key = dialog.result_api_key()
+            dialog.deleteLater()
+        finally:
+            self._setup_dialog_open = False
+        if not accepted or new_config is None:
+            return
+        if new_config.backend == "openai":
+            try:
+                save_api_key(api_key)
+            except (SecretError, OSError) as exc:
+                QMessageBox.warning(
+                    None,
+                    "无法保存 API 密钥",
+                    f"没有切换到远程 API，因为密钥无法安全保存：\n{exc}",
+                )
+                return
+        elif self.config.backend == "openai":
+            # Switching back to local Ollama removes the stored remote secret.
+            clear_api_key()
+        self._apply_settings(new_config, force_translation_refresh=True)
 
     def _on_overlay_config_changed(self) -> None:
         self._save_config(show_error=False)
@@ -446,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("Config file: %s", store.path)
     first_run = not store.path.exists()
     config = store.load()
-    provider = OllamaProvider(config.base_url, config.model)
+    provider = build_provider(config)
     service = TranslationService(provider)
     overlay = TranslationOverlay(config, service)
     listener = HotkeyListener()
@@ -471,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     if first_run:
         controller._save_config(show_error=False)
     overlay.show_window()
+    QTimer.singleShot(700, controller.start_startup_model_check)
 
     if hotkey_error:
         def _warn_hotkey() -> None:

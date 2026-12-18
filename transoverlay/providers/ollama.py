@@ -94,6 +94,7 @@ def choose_auto_model(models: list[ModelInfo]) -> ModelInfo:
         raise TranslationError(
             "没有可用的本地模型",
             "请先在终端运行：ollama pull qwen2.5:7b，下载完成后再试。",
+            code="no_models",
         )
     return max(models, key=lambda m: (_auto_model_score(m), m.name))
 
@@ -285,6 +286,69 @@ class OllamaProvider(TranslationProvider):
         if self.requested_model:
             return self.requested_model
         return choose_auto_model(self.list_models()).name
+
+    def pull_model(
+        self,
+        model: str,
+        cancel: threading.Event | None = None,
+        progress=None,
+    ) -> None:
+        """Download a model through ``/api/pull``, streaming NDJSON progress."""
+        self._validate_url()
+        name = (model or "").strip()
+        if not name:
+            raise TranslationError("未选择要下载的模型", "请选择一个模型后再点击下载。", code="model_pull_failed")
+        cancel = cancel or threading.Event()
+        request = urllib.request.Request(
+            self._url("/api/pull"),
+            data=json.dumps({"name": name, "stream": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/x-ndjson"},
+            method="POST",
+        )
+        try:
+            response = self._open(request, timeout=60.0)
+        except urllib.error.HTTPError as exc:
+            raise self._http_error(exc, name) from exc
+        except urllib.error.URLError as exc:
+            raise self._transport_error(exc) from exc
+        except (TimeoutError, OSError) as exc:
+            raise self._transport_error(exc) from exc
+        succeeded = False
+        with closing(response):
+            for raw_line in response:
+                if cancel.is_set():
+                    raise TranslationCancelled()
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError as exc:
+                    raise TranslationError(
+                        "下载响应无法解析",
+                        "请更新 Ollama 后重试。",
+                        code="model_pull_failed",
+                    ) from exc
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("error"):
+                    raise TranslationError(
+                        f"模型下载失败：{name}",
+                        str(obj["error"])[:300],
+                        code="model_pull_failed",
+                    )
+                if callable(progress):
+                    progress(obj)
+                if obj.get("status") == "success":
+                    succeeded = True
+        if cancel.is_set():
+            raise TranslationCancelled()
+        if not succeeded:
+            raise TranslationError(
+                f"模型下载未完成：{name}",
+                "请检查网络连接后重试，或选择更小的模型。",
+                code="model_pull_failed",
+            )
 
     def chat_stream(
         self,

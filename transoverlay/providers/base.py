@@ -31,10 +31,13 @@ class ModelInfo:
 class TranslationError(Exception):
     """A failure that can be shown to the user as message + actionable hint."""
 
-    def __init__(self, message: str, hint: str = "") -> None:
+    def __init__(self, message: str, hint: str = "", code: str = "") -> None:
         super().__init__(f"{message} {hint}".strip())
         self.message = message
         self.hint = hint
+        # Optional machine-readable reason (e.g. no_models, service_unreachable,
+        # remote_auth).  The UI uses it to decide which setup guide to open.
+        self.code = code
 
 
 class TranslationCancelled(Exception):
