@@ -216,6 +216,7 @@ class TranslationCanvas(QWidget):
                 if block.status == "translating"
                 else QColor(176, 198, 255, 70)
             )
+            drawable = []
             for slot in slot_layout.slots:
                 sx, sy, sw, sh = slot.rect
                 slot_rect = QRectF(sx * width, sy * height, sw * width, sh * height)
@@ -224,9 +225,16 @@ class TranslationCanvas(QWidget):
                 # One opaque backing per source line slot.  It is derived only
                 # from this slot's rectangle, never from a paragraph union.
                 background = slot_rect.adjusted(-1.2, -1.0, 1.2, 1.0)
+                drawable.append((slot, slot_rect, background))
+            # Two passes are required: tightly spaced OCR line boxes overlap
+            # vertically.  Painting a slot's background directly before its
+            # text made the *next* slot's background cover the descenders of
+            # the previous line.  Paint every backing first, then every text.
+            for slot, _slot_rect, background in drawable:
                 painter.setPen(QPen(border, 0.8))
                 painter.setBrush(QColor(8, 12, 21))
                 painter.drawRoundedRect(background, 3.0, 3.0)
+            for slot, slot_rect, _background in drawable:
                 if not slot.text:
                     continue
                 painter.setPen(QColor("#F7FAFF"))

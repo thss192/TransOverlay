@@ -109,11 +109,37 @@ def centered_block_ids(blocks: Sequence[object]) -> set[int]:
     A wrapped centred block has lines with different left edges but a common
     horizontal centre; a left-aligned body paragraph has a common left edge
     and varying centres.  Single-line headings are recognised by sitting near
-    the page/window centre and being narrower than a full text column.
+    the centre of the body text column (not the centre of the overlay window:
+    the window is often wider than the page or not perfectly centred on it).
     """
+    if not blocks:
+        return set()
+    block_lines = {
+        block.block_id: tuple(getattr(block, "line_rects", ()) or (block.rect,))
+        for block in blocks
+    }
+    wide_multiline = [
+        block
+        for block in blocks
+        if len(block_lines[block.block_id]) >= 2 and block.rect[2] > 0
+    ]
+    has_column = False
+    col_left = col_right = col_centre = col_width = 0.0
+    if wide_multiline:
+        max_width = max(block.rect[2] for block in wide_multiline)
+        body_blocks = [block for block in wide_multiline if block.rect[2] >= 0.6 * max_width]
+        body_lines = [rect for block in body_blocks for rect in block_lines[block.block_id]]
+        col_left = min(rect[0] for rect in body_lines)
+        col_right = max(rect[0] + rect[2] for rect in body_lines)
+        col_width = col_right - col_left
+        if col_width > 0.05:
+            has_column = True
+            col_centre = (col_left + col_right) / 2.0
+
     result: set[int] = set()
     for block in blocks:
-        rects = tuple(getattr(block, "line_rects", ()) or (block.rect,))
+        rects = block_lines[block.block_id]
+        block_centre = block.rect[0] + block.rect[2] / 2.0
         if len(rects) >= 2:
             lefts = [rect[0] for rect in rects]
             centres = [rect[0] + rect[2] / 2.0 for rect in rects]
@@ -121,10 +147,26 @@ def centered_block_ids(blocks: Sequence[object]) -> set[int]:
             centre_spread = max(centres) - min(centres)
             if centre_spread <= 0.015 and centre_spread + 0.002 < left_spread:
                 result.add(block.block_id)
+                continue
+            # Authors / affiliations can be two centred lines with nearly equal
+            # widths, so line-edge variance alone cannot tell.  A narrower
+            # block whose centre matches the body column is centred.
+            if (
+                has_column
+                and block.rect[2] < 0.9 * col_width
+                and abs(block_centre - col_centre) <= 0.03
+            ):
+                result.add(block.block_id)
             continue
-        rect = rects[0]
-        block_centre = rect[0] + rect[2] / 2.0
-        if rect[2] < 0.90 and abs(block_centre - 0.5) <= 0.02:
+        if has_column:
+            if abs(block_centre - col_centre) > 0.025 or block.rect[2] > 1.15 * col_width:
+                continue
+            # A single full-width body line starting at the column's left edge
+            # is left-aligned; a title is inset and centred.
+            if abs(block.rect[0] - col_left) <= 0.008 and block.rect[2] >= 0.85 * col_width:
+                continue
+            result.add(block.block_id)
+        elif block.rect[2] < 0.90 and abs(block_centre - 0.5) <= 0.02:
             result.add(block.block_id)
     return result
 
