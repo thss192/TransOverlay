@@ -1,0 +1,138 @@
+"""Background translation service: provider streaming on a daemon thread."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+from PySide6.QtCore import QObject, Signal
+
+from .languages import build_messages
+from .providers.base import TranslationCancelled, TranslationError, TranslationProvider
+from .textproc import strip_reasoning_stream
+
+logger = logging.getLogger(__name__)
+
+
+class TranslationService(QObject):
+    """Runs translation requests and emits progress on the GUI thread.
+
+    Every request has a monotonically increasing id.  Consumers ignore events
+    for old ids, which makes rapid retries and target-language changes safe.
+    """
+
+    meta = Signal(int, str, str)  # request id, model name, resolved target code
+    delta = Signal(int, str)
+    succeeded = Signal(int, float)  # request id, elapsed seconds
+    failed = Signal(int, str, str)  # request id, message, hint
+    cancelled = Signal(int)
+
+    def __init__(self, provider: TranslationProvider, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._provider = provider
+        self._lock = threading.Lock()
+        self._current_cancel: threading.Event | None = None
+        self._request_id = 0
+
+    def set_provider(self, provider: TranslationProvider) -> None:
+        old_cancel: threading.Event | None
+        with self._lock:
+            self._provider = provider
+            old_cancel = self._current_cancel
+            self._current_cancel = None
+        if old_cancel is not None:
+            old_cancel.set()
+
+    def cancel(self) -> None:
+        with self._lock:
+            cancel = self._current_cancel
+            self._current_cancel = None
+        if cancel is not None:
+            cancel.set()
+
+    def translate(self, text: str, target_code: str) -> int:
+        with self._lock:
+            if self._current_cancel is not None:
+                self._current_cancel.set()
+            self._request_id += 1
+            request_id = self._request_id
+            cancel = threading.Event()
+            self._current_cancel = cancel
+            provider = self._provider
+        thread = threading.Thread(
+            target=self._run,
+            args=(request_id, provider, text, target_code, cancel),
+            name=f"TransOverlayTranslate-{request_id}",
+            daemon=True,
+        )
+        thread.start()
+        return request_id
+
+    def _clear_cancel(self, cancel: threading.Event) -> None:
+        with self._lock:
+            if self._current_cancel is cancel:
+                self._current_cancel = None
+
+    def _run(
+        self,
+        request_id: int,
+        provider: TranslationProvider,
+        text: str,
+        target_code: str,
+        cancel: threading.Event,
+    ) -> None:
+        started = time.perf_counter()
+        try:
+            if cancel.is_set():
+                raise TranslationCancelled()
+            messages, resolved_target = build_messages(text, target_code)
+            model = provider.resolve_model()
+            if cancel.is_set():
+                raise TranslationCancelled()
+            self.meta.emit(request_id, model, resolved_target)
+            logger.info(
+                "Translation request %s started (model=%s, target=%s)",
+                request_id,
+                model,
+                resolved_target,
+            )
+            produced = False
+            raw_chunks = provider.chat_stream(model, messages, cancel)
+            for piece in strip_reasoning_stream(raw_chunks):
+                if cancel.is_set():
+                    raise TranslationCancelled()
+                self.delta.emit(request_id, piece)
+                if piece.strip():
+                    produced = True
+            if cancel.is_set():
+                raise TranslationCancelled()
+            if not produced:
+                raise TranslationError(
+                    "模型没有返回译文",
+                    "请重试；若问题持续，请在设置中换用其他非推理模型。",
+                )
+            elapsed = time.perf_counter() - started
+            logger.info(
+                "Translation request %s finished in %.2fs",
+                request_id,
+                elapsed,
+            )
+            self.succeeded.emit(request_id, elapsed)
+        except TranslationCancelled:
+            logger.info("Translation request %s cancelled", request_id)
+            self.cancelled.emit(request_id)
+        except TranslationError as exc:
+            logger.warning(
+                "Translation request %s failed: %s %s", request_id, exc.message, exc.hint
+            )
+            self.failed.emit(request_id, exc.message, exc.hint)
+        except Exception:
+            logger.exception("Unexpected translation failure (request %s)", request_id)
+            self.failed.emit(
+                request_id,
+                "翻译时发生了意外错误",
+                "请重试；如果问题持续出现，请查看日志文件。",
+            )
+        finally:
+            self._clear_cancel(cancel)
