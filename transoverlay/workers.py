@@ -44,6 +44,11 @@ class TranslationService(QObject):
         for cancel in old_cancels:
             cancel.set()
 
+    @property
+    def provider(self) -> TranslationProvider:
+        with self._lock:
+            return self._provider
+
     def cancel(self) -> None:
         with self._lock:
             cancels = list(self._cancels.values())

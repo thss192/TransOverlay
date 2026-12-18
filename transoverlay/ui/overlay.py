@@ -111,6 +111,7 @@ class TranslationCanvas(QWidget):
         self.setObjectName("translationCanvas")
         self.setMinimumSize(260, 140)
         self._blocks: list[BlockState] = []
+        self._show_blocks = True
         self._hint = "把窗口移到要翻译的屏幕文字上方，点击「翻译」"
         self._error = ""
         self._blinded = False
@@ -133,6 +134,11 @@ class TranslationCanvas(QWidget):
         self._blinded = blinded
         self.update()
 
+    def set_show_blocks(self, shown: bool) -> None:
+        """Temporarily reveal the untouched screen behind the translation blocks."""
+        self._show_blocks = shown
+        self.update()
+
     # ------------------------------------------------------------------ paint
     def paintEvent(self, event) -> None:
         if self._blinded:
@@ -145,30 +151,31 @@ class TranslationCanvas(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 10, 10)
 
-        centered = centered_block_ids(self._blocks)
-        for block in self._blocks:
-            self._paint_block(painter, block, centered=block.block_id in centered)
+        if self._show_blocks:
+            centered = centered_block_ids(self._blocks)
+            for block in self._blocks:
+                self._paint_block(painter, block, centered=block.block_id in centered)
 
-        if self._error:
-            self._paint_boxed_text(
-                painter,
-                self._error,
-                fill=QColor(55, 17, 26, 238),
-                border=QColor(255, 120, 133, 115),
-                color="#FFD9DD",
-                font_px=12,
-                y=10.0,
-            )
-        elif not self._blocks:
-            self._paint_boxed_text(
-                painter,
-                self._hint,
-                fill=QColor(8, 12, 21, 168),
-                border=QColor(255, 255, 255, 24),
-                color="#E4EDFC",
-                font_px=13,
-                center_vertical=True,
-            )
+            if self._error:
+                self._paint_boxed_text(
+                    painter,
+                    self._error,
+                    fill=QColor(55, 17, 26, 238),
+                    border=QColor(255, 120, 133, 115),
+                    color="#FFD9DD",
+                    font_px=12,
+                    y=10.0,
+                )
+            elif not self._blocks:
+                self._paint_boxed_text(
+                    painter,
+                    self._hint,
+                    fill=QColor(8, 12, 21, 168),
+                    border=QColor(255, 255, 255, 24),
+                    color="#E4EDFC",
+                    font_px=13,
+                    center_vertical=True,
+                )
         # A small diagonal grip marks the bottom-right resize corner.
         painter.setPen(QPen(QColor(210, 224, 250, 135), 1.3))
         for offset in (4.0, 9.0, 14.0):
@@ -308,6 +315,7 @@ class TranslationOverlay(QWidget):
 
     configChanged = Signal()
     settingsRequested = Signal()
+    textModeRequested = Signal()
     dismissed = Signal()
 
     def __init__(
@@ -324,6 +332,7 @@ class TranslationOverlay(QWidget):
         self._ocr_engine = ocr_engine or RapidOcrEngine()
         self._capture_override = capture_fn
         self._blocks: list[BlockState] = []
+        self._show_translation = True
         self._status_text = ""
         self._status_kind = "idle"
         self._geometry_ready = False
@@ -407,6 +416,7 @@ class TranslationOverlay(QWidget):
         brand = QLabel("TransOverlay", self.toolbar)
         brand.setObjectName("liveBrandName")
         brand.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.brand_label = brand
         self.spinner = Spinner(13, "#8DB4FF", self.toolbar)
         self.spinner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.status_label = QLabel("准备就绪", self.toolbar)
@@ -444,6 +454,21 @@ class TranslationOverlay(QWidget):
         self.translate_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.translate_button.setToolTip("抓取窗口背面的屏幕文字并翻译（Ctrl+Enter）")
         self.translate_button.clicked.connect(self.translate_now)
+        self.show_translation_button = QPushButton("原文", self.toolbar)
+        self.show_translation_button.setObjectName("glassPillButton")
+        self.show_translation_button.setFixedSize(52, 26)
+        self.show_translation_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.show_translation_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.show_translation_button.setToolTip("隐藏译文，查看未翻译的原文")
+        self.show_translation_button.clicked.connect(self.toggle_translation_visibility)
+        self.show_translation_button.setVisible(False)
+        self.text_mode_button = QPushButton("文本", self.toolbar)
+        self.text_mode_button.setObjectName("glassPillButton")
+        self.text_mode_button.setFixedSize(48, 26)
+        self.text_mode_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.text_mode_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.text_mode_button.setToolTip("切换到传统文本翻译界面")
+        self.text_mode_button.clicked.connect(self.textModeRequested.emit)
         self.settings_button = self._icon_button("sliders", "设置", "#E4ECFB")
         self.settings_button.clicked.connect(self.settingsRequested.emit)
         self.minimize_button = self._icon_button(
@@ -461,7 +486,9 @@ class TranslationOverlay(QWidget):
         bar.addWidget(self.spinner)
         bar.addWidget(self.status_label, 1)
         bar.addWidget(self.target_button)
+        bar.addWidget(self.text_mode_button)
         bar.addWidget(self.translate_button)
+        bar.addWidget(self.show_translation_button)
         bar.addWidget(self.copy_button)
         bar.addWidget(self.settings_button)
         bar.addWidget(self.minimize_button)
@@ -515,6 +542,21 @@ class TranslationOverlay(QWidget):
         """Button/shortcut entry point: capture, OCR and translate once."""
         self._translator.translate_now()
 
+    def toggle_translation_visibility(self) -> None:
+        if not any(block.status == "done" and block.translation.strip() for block in self._blocks):
+            return
+        self._show_translation = not self._show_translation
+        self.canvas.set_show_blocks(self._show_translation)
+        self._sync_show_translation_button()
+
+    def _sync_show_translation_button(self) -> None:
+        if self._show_translation:
+            self.show_translation_button.setText("原文")
+            self.show_translation_button.setToolTip("隐藏当前译文，查看未翻译的原文")
+        else:
+            self.show_translation_button.setText("译文")
+            self.show_translation_button.setToolTip("显示当前译文")
+
     def reset_for_settings(self, message: str = "设置已更新 · 点击「翻译」重新开始") -> None:
         """Settings changed: cancel any work and clear stale translations."""
         self._translator.set_target_code(self.config.target_language)
@@ -556,6 +598,12 @@ class TranslationOverlay(QWidget):
         self.hide()
         self.dismissed.emit()
 
+    def suspend_for_text_mode(self) -> None:
+        """Hide the overlay for the text-translate mode without treating it as close."""
+        if self.isVisible():
+            self.flush_geometry()
+            self.hide()
+
     # Kept as an alias for scripts/tests.
     dismiss = hide_window
 
@@ -588,6 +636,11 @@ class TranslationOverlay(QWidget):
         has_translation = any(
             block.status == "done" and block.translation.strip() for block in self._blocks
         )
+        self.show_translation_button.setVisible(has_translation)
+        if not has_translation:
+            self._show_translation = True
+            self.canvas.set_show_blocks(True)
+        self._sync_show_translation_button()
         self.copy_button.setEnabled(has_translation)
         if not has_translation and self._copy_timer.isActive():
             self._copy_timer.stop()
@@ -699,6 +752,10 @@ class TranslationOverlay(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # With all post-translation controls visible the compact toolbar needs
+        # more room than the 620px default.  Drop the redundant word-mark (the
+        # logo remains) on narrow windows instead of squeezing the controls.
+        self.brand_label.setVisible(self.width() >= 730)
         self._grip.move(self.width() - 18, self.height() - 18)
         self._grip.raise_()
         self._refresh_status_label()

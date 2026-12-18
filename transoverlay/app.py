@@ -23,6 +23,7 @@ from .system.hotkeys import HotkeyError, HotkeyListener
 from .ui.icons import app_icon
 from .ui.overlay import TranslationOverlay
 from .ui.settings import SettingsDialog
+from .ui.text_translate import TextTranslateWindow
 from .ui.theme import apply_theme
 from .workers import TranslationService
 
@@ -103,9 +104,13 @@ class ApplicationController(QObject):
         self.server: QLocalServer | None = None
         self._shutdown_done = False
         self._tray_hint_shown = False
+        self.text_dialog: TextTranslateWindow | None = None
+        self._text_service: TranslationService | None = None
+        self._overlay_target = config.target_language
 
         overlay.configChanged.connect(self._on_overlay_config_changed)
         overlay.settingsRequested.connect(self.open_settings)
+        overlay.textModeRequested.connect(self.open_text_mode)
         overlay.dismissed.connect(self._on_overlay_dismissed)
         listener.hotkeyPressed.connect(self.on_hotkey)
         app.aboutToQuit.connect(self.shutdown)
@@ -119,6 +124,8 @@ class ApplicationController(QObject):
         menu = QMenu()
         toggle_action = menu.addAction("显示 / 隐藏翻译窗口")
         toggle_action.triggered.connect(self.toggle_window)
+        text_action = menu.addAction("文本翻译…")
+        text_action.triggered.connect(self.open_text_mode)
         menu.addSeparator()
         settings_action = menu.addAction("设置…")
         settings_action.triggered.connect(self.open_settings)
@@ -155,7 +162,7 @@ class ApplicationController(QObject):
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self.overlay.show_window()
+            self.open_screen_mode()
 
     def show_tray_message(self, title: str, message: str, msecs: int = 4500) -> None:
         if self.tray is not None:
@@ -163,10 +170,35 @@ class ApplicationController(QObject):
 
     # ------------------------------------------------------------- user actions
     def on_hotkey(self) -> None:
-        self.overlay.toggle_window()
+        self.toggle_window()
 
     def toggle_window(self) -> None:
+        if self.text_dialog is not None and self.text_dialog.isVisible():
+            self.open_screen_mode()
+            return
         self.overlay.toggle_window()
+
+    # --------------------------------------------------------------- text mode
+    def open_text_mode(self) -> None:
+        """Switch from the screen overlay to the traditional text window."""
+        if self.text_dialog is None:
+            self._text_service = TranslationService(self.service.provider)
+            self.text_dialog = TextTranslateWindow(
+                self._text_service, self.config.target_language
+            )
+            self.text_dialog.screenModeRequested.connect(self.open_screen_mode)
+        self.overlay.flush_geometry()
+        self.overlay.suspend_for_text_mode()
+        self.text_dialog.show()
+        self.text_dialog.raise_()
+        self.text_dialog.activateWindow()
+        self.text_dialog.source_edit.setFocus()
+
+    def open_screen_mode(self) -> None:
+        """Switch from the text window back to the screen overlay."""
+        if self.text_dialog is not None:
+            self.text_dialog.hide()
+        self.overlay.show_window()
 
     # ---------------------------------------------------------------- settings
     def open_settings(self) -> None:
@@ -205,9 +237,15 @@ class ApplicationController(QObject):
             or new_config.model != old.model
         )
         if translation_changed:
-            self.service.set_provider(OllamaProvider(new_config.base_url, new_config.model))
+            provider = OllamaProvider(new_config.base_url, new_config.model)
+            self.service.set_provider(provider)
+            if self._text_service is not None:
+                self._text_service.set_provider(provider)
         self.config = new_config
         self.overlay.apply_config(new_config)
+        if self.text_dialog is not None and new_config.target_language != old.target_language:
+            self.text_dialog.set_target_code(new_config.target_language)
+        self._overlay_target = new_config.target_language
         self._save_config(show_error=True)
         self._update_tray_tooltip()
         if translation_changed:
@@ -215,6 +253,9 @@ class ApplicationController(QObject):
 
     def _on_overlay_config_changed(self) -> None:
         self._save_config(show_error=False)
+        if self.text_dialog is not None and self.config.target_language != self._overlay_target:
+            self._overlay_target = self.config.target_language
+            self.text_dialog.set_target_code(self.config.target_language)
 
     def _save_config(self, show_error: bool) -> None:
         try:
@@ -249,7 +290,7 @@ class ApplicationController(QObject):
                     if raw:
                         payload = json.loads(raw.splitlines()[0])
                         if isinstance(payload, dict) and payload.get("action") == "show":
-                            self.overlay.show_window()
+                            self.open_screen_mode()
             except Exception:
                 logger.warning("Ignoring malformed instance message", exc_info=True)
             finally:
@@ -289,6 +330,11 @@ class ApplicationController(QObject):
             self.service.cancel()
         except Exception:
             logger.exception("Error while cancelling translation")
+        if self.text_dialog is not None:
+            try:
+                self.text_dialog.shutdown()
+            except Exception:
+                logger.exception("Error while shutting down the text translator")
         if self.server is not None:
             self.server.close()
         if self.tray is not None:

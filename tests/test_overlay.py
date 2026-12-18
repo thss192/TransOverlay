@@ -282,11 +282,11 @@ def test_geometry_is_persisted_to_config_on_flush(qapp, make_overlay):
     overlay.configChanged.connect(lambda: changed.append(True))
     overlay.show_window()
     settle(qapp, 0.04)  # let the singleShot enable geometry tracking
-    overlay.resize(560, 333)
+    overlay.resize(640, 333)
     overlay.move(123, 145)
     settle(qapp, 0.02)
     overlay.flush_geometry()
-    assert (cfg.window_width, cfg.window_height) == (560, 333)
+    assert (cfg.window_width, cfg.window_height) == (640, 333)
     assert (cfg.window_x, cfg.window_y) == (123, 145)
     assert changed
 
@@ -536,3 +536,29 @@ def test_minimize_button_restores_from_taskbar_state(qapp, make_overlay):
     settle(qapp, 0.08)
     assert overlay.isVisible()
     assert not overlay.isMinimized()
+
+
+def test_translation_visibility_toggle_after_translation(qapp, make_overlay):
+    overlay, _service, provider, _ocr, _cfg = make_overlay()
+    overlay.show_window()
+    assert not overlay.show_translation_button.isVisible()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
+    assert overlay.show_translation_button.isVisible()
+    assert overlay.show_translation_button.text() == "原文"
+    assert overlay.canvas._show_blocks is True
+    calls_before = len(provider.calls)
+    overlay.show_translation_button.click()
+    settle(qapp, 0.05)
+    assert overlay.canvas._show_blocks is False
+    assert overlay.show_translation_button.text() == "译文"
+    assert overlay._blocks[0].translation == "你好，世界！"
+    assert len(provider.calls) == calls_before
+    overlay.show_translation_button.click()
+    settle(qapp, 0.05)
+    assert overlay.canvas._show_blocks is True
+    assert overlay.show_translation_button.text() == "原文"
+    assert len(provider.calls) == calls_before
+    overlay.reset_for_settings()
+    assert not overlay.show_translation_button.isVisible()
+    assert overlay.canvas._show_blocks is True

@@ -447,6 +447,32 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
 QScrollBar:horizontal {
     height: 0px;
 }
+QComboBox {
+    background-color: #0C1018;
+    border: 1px solid #273247;
+    border-radius: 8px;
+    padding: 5px 10px;
+    color: #E8EEFC;
+    font-size: 13px;
+    min-height: 22px;
+}
+QComboBox:hover {
+    border-color: #3B4D6D;
+}
+QComboBox:focus {
+    border-color: #5A7DE0;
+}
+QComboBox:disabled {
+    color: #5E6B82;
+}
+QComboBox QAbstractItemView {
+    background-color: #171D2B;
+    color: #DCE5F5;
+    border: 1px solid #303B52;
+    selection-background-color: #283653;
+    selection-color: #FFFFFF;
+    outline: none;
+}
 """
 
 
