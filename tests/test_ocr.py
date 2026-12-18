@@ -129,6 +129,20 @@ def test_suspicious_gap_detection_distinguishes_missing_line_from_tight_paragrap
     assert _has_suspicious_gap(gapped, 660) is True
 
 
+def test_suspicious_gap_ignores_completed_sentence_and_short_heading():
+    from transoverlay.ocr import _has_suspicious_gap
+
+    def entry(y, text, width=800.0, height=30.0):
+        return {"x0": 50.0, "x1": 50.0 + width, "y0": y, "y1": y + height, "conf": 0.99, "text": text}
+
+    completed = [entry(100, "First sentence."), entry(204, "Second sentence."), entry(237, "tail")]
+    heading = [entry(100, "1.1 Heading", width=200.0), entry(204, "Body text"), entry(237, "tail")]
+    missing = [entry(100, "A line ending with a comma,"), entry(204, "continues here"), entry(237, "tail")]
+    assert _has_suspicious_gap(completed, 660) is False
+    assert _has_suspicious_gap(heading, 660) is False
+    assert _has_suspicious_gap(missing, 660) is True
+
+
 def test_numbered_table_of_contents_lines_split_even_without_spaces():
     lines = [
         line("1.1.Dimensions of Composability", 0.11, 0.10, 0.30, 0.02),

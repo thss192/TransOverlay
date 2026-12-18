@@ -264,15 +264,29 @@ def _starts_new_block(line: OcrLine, previous_line: OcrLine) -> bool:
 
 
 def _has_suspicious_gap(entries: list[dict], image_height: int) -> bool:
-    """A vertical gap much larger than the line pitch suggests missing lines."""
+    """A big gap after an incomplete full-width line suggests a skipped line."""
     if len(entries) < 3:
         return False
     heights = sorted(max(1.0, entry["y1"] - entry["y0"]) for entry in entries)
     median_height = heights[len(heights) // 2]
+    max_width = max(max(1.0, entry["x1"] - entry["x0"]) for entry in entries)
     ordered = sorted(entries, key=lambda entry: (entry["y0"] + entry["y1"]) / 2.0)
     for previous, following in pairwise(ordered):
+        previous_h = previous["y1"] - previous["y0"]
+        following_h = following["y1"] - following["y0"]
+        if min(previous_h, following_h) < 0.6 * median_height:
+            # Ignore tiny page numbers/footnote markers next to a heading gap.
+            continue
         previous_w = previous["x1"] - previous["x0"]
         following_w = following["x1"] - following["x0"]
+        if previous_w < 0.55 * max_width:
+            # A short line (heading, last line of a paragraph) is expected to
+            # be followed by a real paragraph gap.
+            continue
+        if _TERMINAL_RE.search(previous["text"].strip()):
+            # A completed sentence can legitimately be followed by paragraph
+            # spacing; commas/semicolons/mid-sentence words cannot.
+            continue
         overlap = min(previous["x1"], following["x1"]) - max(previous["x0"], following["x0"])
         if overlap <= 0.35 * max(1.0, min(previous_w, following_w)):
             continue
@@ -372,13 +386,15 @@ class RapidOcrEngine:
                 return _merge_ocr_entries(raw)
 
             kept = collect(bands, tiled)
-            if not tiled and _has_suspicious_gap(kept, working.height()):
-                # Single-pass OCR occasionally skips a dense line in the
-                # middle of a tight paragraph.  Re-read the page in overlapping
-                # tiles and merge the two readings by position; each pass has
-                # missed different lines in our live paper screenshots.
-                logger.info("OCR line gap detected; retrying with overlapping tiles")
-                alternate = collect(_tile_bands(working.height()), True)
+            if _has_suspicious_gap(kept, working.height()):
+                # OCR occasionally skips a dense line in the middle of a tight
+                # paragraph.  Re-read with the other segmentation strategy and
+                # merge by position; each pass can miss different lines.
+                logger.info("OCR line gap detected; retrying with alternate segmentation")
+                if tiled:
+                    alternate = collect([(0, working.height())], False)
+                else:
+                    alternate = collect(_tile_bands(working.height()), True)
                 kept = _merge_ocr_entries(kept + alternate)
         except OcrError:
             raise
