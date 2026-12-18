@@ -134,6 +134,24 @@ def test_explicit_cancel_emits_cancelled(qapp):
     assert recorder.terminal(rid) == ("cancelled", rid)
 
 
+def test_replace_active_false_allows_overlapping_requests(qapp):
+    provider = FakeProvider(["a", "b"], delay=0.12)
+    service = TranslationService(provider)
+    recorder = Recorder(service)
+    rid1 = service.translate("First block", "auto", replace_active=False)
+    rid2 = service.translate("Second block", "auto", replace_active=False)
+    rid3 = service.translate("Third block", "auto", replace_active=False)
+    assert len({rid1, rid2, rid3}) == 3
+    assert wait_until(
+        qapp,
+        lambda: all(recorder.terminal(rid) is not None for rid in (rid1, rid2, rid3)),
+        3.0,
+    )
+    assert all(recorder.terminal(rid)[0] == "succeeded" for rid in (rid1, rid2, rid3))
+    assert all(recorder.text(rid) == "ab" for rid in (rid1, rid2, rid3))
+    assert len(provider.calls) == 3
+
+
 def test_set_provider_cancels_current_request(qapp):
     provider = FakeProvider(["a", "b", "c"], delay=0.05)
     service = TranslationService(provider)

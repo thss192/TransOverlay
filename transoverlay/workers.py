@@ -32,33 +32,42 @@ class TranslationService(QObject):
         super().__init__(parent)
         self._provider = provider
         self._lock = threading.Lock()
-        self._current_cancel: threading.Event | None = None
+        self._cancels: dict[int, threading.Event] = {}
         self._request_id = 0
 
     def set_provider(self, provider: TranslationProvider) -> None:
-        old_cancel: threading.Event | None
+        old_cancels: list[threading.Event]
         with self._lock:
             self._provider = provider
-            old_cancel = self._current_cancel
-            self._current_cancel = None
-        if old_cancel is not None:
-            old_cancel.set()
+            old_cancels = list(self._cancels.values())
+            self._cancels.clear()
+        for cancel in old_cancels:
+            cancel.set()
 
     def cancel(self) -> None:
         with self._lock:
-            cancel = self._current_cancel
-            self._current_cancel = None
-        if cancel is not None:
+            cancels = list(self._cancels.values())
+            self._cancels.clear()
+        for cancel in cancels:
             cancel.set()
 
-    def translate(self, text: str, target_code: str) -> int:
+    def translate(self, text: str, target_code: str, *, replace_active: bool = True) -> int:
+        """Start a translation request and return its id.
+
+        ``replace_active`` keeps the historical single-request behaviour: a
+        new request cancels older ones.  The overlay passes ``False`` to run
+        several independent blocks concurrently (Ollama can batch them), which
+        removes the per-block wait between requests.
+        """
         with self._lock:
-            if self._current_cancel is not None:
-                self._current_cancel.set()
+            if replace_active:
+                for old in self._cancels.values():
+                    old.set()
+                self._cancels.clear()
             self._request_id += 1
             request_id = self._request_id
             cancel = threading.Event()
-            self._current_cancel = cancel
+            self._cancels[request_id] = cancel
             provider = self._provider
         thread = threading.Thread(
             target=self._run,
@@ -69,10 +78,9 @@ class TranslationService(QObject):
         thread.start()
         return request_id
 
-    def _clear_cancel(self, cancel: threading.Event) -> None:
+    def _clear_cancel(self, request_id: int) -> None:
         with self._lock:
-            if self._current_cancel is cancel:
-                self._current_cancel = None
+            self._cancels.pop(request_id, None)
 
     def _run(
         self,
@@ -135,4 +143,4 @@ class TranslationService(QObject):
                 "请重试；如果问题持续出现，请查看日志文件。",
             )
         finally:
-            self._clear_cancel(cancel)
+            self._clear_cancel(request_id)

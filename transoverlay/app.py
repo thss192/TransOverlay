@@ -102,6 +102,7 @@ class ApplicationController(QObject):
         self.tray_menu: QMenu | None = None
         self.server: QLocalServer | None = None
         self._shutdown_done = False
+        self._tray_hint_shown = False
 
         overlay.configChanged.connect(self._on_overlay_config_changed)
         overlay.settingsRequested.connect(self.open_settings)
@@ -126,10 +127,22 @@ class ApplicationController(QObject):
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
         tray.show()
+        # Some Windows 11 configurations create the icon a moment after the
+        # first show() call, and put new icons in the "^" overflow by default.
+        # Show again once the event loop is running and record whether it is
+        # actually visible for troubleshooting.
+        QTimer.singleShot(400, self._confirm_tray_visible)
         self.tray = tray
         self.tray_menu = menu
         self._update_tray_tooltip()
         return tray
+
+    def _confirm_tray_visible(self) -> None:
+        if self.tray is None:
+            return
+        if not self.tray.isVisible():
+            self.tray.show()
+        logger.info("System tray icon visible=%s", self.tray.isVisible())
 
     def _update_tray_tooltip(self) -> None:
         if self.tray is not None:
@@ -247,6 +260,14 @@ class ApplicationController(QObject):
     def _on_overlay_dismissed(self) -> None:
         if self.tray is None:
             self.quit()
+            return
+        if not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            self.show_tray_message(
+                "TransOverlay 仍在运行",
+                f"悬浮窗已隐藏。若任务栏上没看到 TransOverlay 图标，请点击右下角 ^ 展开隐藏图标并把它拖到任务栏；也可按 {self.config.hotkey} 重新显示。",
+                7000,
+            )
 
     def quit(self) -> None:
         self.shutdown()

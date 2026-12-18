@@ -481,3 +481,58 @@ def test_overlay_canvas_renders_each_slot_separately(qapp, make_overlay):
     assert len(slots) == 2
     assert [slot.rect for slot in slots] == [line.rect for line in lines]
     assert slots[0].slot_id == 0 and slots[1].slot_id == 1
+
+
+def test_multiple_blocks_translate_concurrently(qapp, make_overlay):
+    lines = [
+        OcrLine("First independent block.", (0.10, 0.10, 0.50, 0.05), 0.99),
+        OcrLine("Second independent block.", (0.10, 0.40, 0.50, 0.05), 0.99),
+        OcrLine("Third independent block.", (0.10, 0.70, 0.50, 0.05), 0.99),
+    ]
+    provider = FakeProvider(["a", "b"], delay=0.15)
+    overlay, _service, provider, _ocr, _cfg = make_overlay(lines=lines, provider=provider)
+    overlay.show_window()
+    overlay.translate_button.click()
+    # Three independent blocks are dispatched at once; the old sequential
+    # queue would have only one in-flight call.
+    assert wait_until(qapp, lambda: len(provider.calls) == 3, 1.5)
+    assert sum(block.status == "translating" for block in overlay._blocks) == 3
+    assert wait_until(qapp, lambda: _all_done(overlay, count=3), 5.0)
+    assert len(provider.calls) == 3
+    assert all(block.translation == "ab" for block in overlay._blocks)
+
+
+def test_centred_two_line_author_block_is_translated_per_line(qapp, make_overlay):
+    lines = [
+        OcrLine("Author One", (0.30, 0.10, 0.40, 0.04), 0.99),
+        OcrLine("University", (0.35, 0.15, 0.30, 0.04), 0.99),
+        OcrLine("Body line one.", (0.10, 0.50, 0.80, 0.04), 0.99),
+        OcrLine("Body line two.", (0.10, 0.55, 0.80, 0.04), 0.99),
+    ]
+    overlay, _service, provider, _ocr, _cfg = make_overlay(lines=lines)
+    overlay.show_window()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: _all_done(overlay, count=3), 3.0)
+    assert [block.source for block in overlay._blocks] == [
+        "Author One",
+        "University",
+        "Body line one.\nBody line two.",
+    ]
+    assert overlay._blocks[0].line_rects == (lines[0].rect,)
+    assert overlay._blocks[1].line_rects == (lines[1].rect,)
+    assert len(provider.calls) == 3
+
+
+def test_minimize_button_restores_from_taskbar_state(qapp, make_overlay):
+    overlay, _service, _provider, _ocr, _cfg = make_overlay()
+    overlay.show_window()
+    settle(qapp, 0.06)
+    assert overlay.minimize_button.isEnabled()
+    assert overlay.windowType() == Qt.WindowType.Window
+    overlay.minimize_button.click()
+    settle(qapp, 0.08)
+    assert overlay.isMinimized()
+    overlay.show_window()
+    settle(qapp, 0.08)
+    assert overlay.isVisible()
+    assert not overlay.isMinimized()

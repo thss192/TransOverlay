@@ -93,6 +93,11 @@ class _Toolbar(QWidget):
         # Rounded top corners; the bottom edge merges with the canvas.
         path.addRoundedRect(QRectF(0, 0, self.width(), self.height() + 20), 12, 12)
         painter.fillPath(path, QColor(8, 12, 21, 238))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(145, 176, 255, 215), 1.35))
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(0.7, 0.7, self.width() - 1.4, self.height() + 20), 12, 12)
+        painter.drawPath(outline)
         painter.setPen(QPen(QColor(255, 255, 255, 24), 1))
         painter.drawLine(QPointF(0.5, self.height() - 0.5), QPointF(self.width() - 0.5, self.height() - 0.5))
         painter.end()
@@ -135,10 +140,10 @@ class TranslationCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(QColor(145, 175, 255, 105), 1.0))
+        rect = QRectF(self.rect()).adjusted(0.8, 0.8, -0.8, -0.8)
+        painter.setPen(QPen(QColor(145, 176, 255, 215), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 9, 9)
+        painter.drawRoundedRect(rect, 10, 10)
 
         centered = centered_block_ids(self._blocks)
         for block in self._blocks:
@@ -331,7 +336,7 @@ class TranslationOverlay(QWidget):
         self.setWindowIcon(app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
+            | Qt.WindowType.Window
             | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -441,6 +446,10 @@ class TranslationOverlay(QWidget):
         self.translate_button.clicked.connect(self.translate_now)
         self.settings_button = self._icon_button("sliders", "设置", "#E4ECFB")
         self.settings_button.clicked.connect(self.settingsRequested.emit)
+        self.minimize_button = self._icon_button(
+            "minimize", "最小化（可在任务栏恢复）", "#DCE7FA"
+        )
+        self.minimize_button.clicked.connect(self.minimize_window)
         self.close_button = self._icon_button(
             "close", "隐藏悬浮窗（Esc）", "#DCE7FA", "closeButton"
         )
@@ -455,6 +464,7 @@ class TranslationOverlay(QWidget):
         bar.addWidget(self.translate_button)
         bar.addWidget(self.copy_button)
         bar.addWidget(self.settings_button)
+        bar.addWidget(self.minimize_button)
         bar.addWidget(self.close_button)
         root.addWidget(self.toolbar)
 
@@ -512,10 +522,13 @@ class TranslationOverlay(QWidget):
 
     # --------------------------------------------------------------- visibility
     def show_window(self) -> None:
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         if self.isVisible():
             self.raise_()
             self.activateWindow()
             self.setFocus()
+            self._sync_activity_indicator()
             return
         if not self._geometry_ready:
             self._place_window()
@@ -528,6 +541,12 @@ class TranslationOverlay(QWidget):
         self.setFocus()
         self._sync_activity_indicator()
         QTimer.singleShot(0, self._enable_geometry_tracking)
+
+    def minimize_window(self) -> None:
+        if not self.isVisible():
+            return
+        self.flush_geometry()
+        self.showMinimized()
 
     def hide_window(self) -> None:
         if not self.isVisible():

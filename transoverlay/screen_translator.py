@@ -18,10 +18,12 @@ from dataclasses import dataclass, replace
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 
+from .layout import centered_block_ids
 from .ocr import OcrBlock, OcrError, group_lines_into_blocks
 from .workers import TranslationService
 
 logger = logging.getLogger(__name__)
+MAX_CONCURRENT_TRANSLATIONS = 3
 
 
 @dataclass
@@ -64,12 +66,11 @@ class ScreenTranslator(QObject):
 
         self._busy = False
         self._token = 0
-        self._active_rid: int | None = None
-        self._active_block: int | None = None
-        self._active_source = ""
-        self._draft = ""
+        self._active: dict[int, int] = {}
+        self._drafts: dict[int, str] = {}
         self._queue: list[int] = []
         self._blocks: list[BlockState] = []
+        self._failed = False
 
         self._ocr_done.connect(self._on_ocr_done)
         service.meta.connect(self._on_service_meta)
@@ -94,6 +95,7 @@ class ScreenTranslator(QObject):
         """Capture the screen behind the window once and translate what is there."""
         if self._busy:
             return
+        self._failed = False
         self._emit_error("")
         if self._blocks:
             self._blocks = []
@@ -123,11 +125,10 @@ class ScreenTranslator(QObject):
         """Cancel an in-flight capture/translation (used on reset or shutdown)."""
         self._token += 1
         self._queue = []
-        self._draft = ""
-        if self._active_rid is not None:
-            self._active_rid = None
-            self._active_block = None
-            self._service.cancel()
+        self._active = {}
+        self._drafts = {}
+        self._failed = False
+        self._service.cancel()
         self._set_busy(False)
 
     def reset(self, message: str, kind: str = "idle") -> None:
@@ -182,7 +183,7 @@ class ScreenTranslator(QObject):
                 source = source[: self._max_block_chars].rstrip()
             states.append(
                 BlockState(
-                    block_id=index,
+                    block_id=len(states),
                     source=source,
                     rect=block.rect,
                     confidence=block.confidence,
@@ -190,17 +191,56 @@ class ScreenTranslator(QObject):
                     line_texts=block.line_texts,
                 )
             )
+        states = self._split_meta_lines(states)
         self._blocks = states
         self._queue = list(range(len(states)))
+        self._failed = False
         self._emit_blocks()
         self._emit_error("")
         self._pump_translation_queue()
 
+    def _split_meta_lines(self, states: list[BlockState]) -> list[BlockState]:
+        """Treat the two lines of a centred author/affiliation block separately.
+
+        Names and affiliations are independent layout lines: translating them
+        in one paragraph and then splitting the result across two line slots
+        breaks names and words at arbitrary places.  Each line becomes its own
+        small translation unit; ordinary body paragraphs are untouched.
+        """
+        if not states:
+            return states
+        centered = centered_block_ids(states)
+        result: list[BlockState] = []
+        for state in states:
+            if (
+                state.block_id in centered
+                and len(state.line_rects) == 2
+                and len(state.line_texts) == 2
+            ):
+                for text, rect in zip(state.line_texts, state.line_rects):
+                    piece = text[: self._max_block_chars].rstrip()
+                    result.append(
+                        BlockState(
+                            block_id=len(result),
+                            source=piece,
+                            rect=rect,
+                            confidence=state.confidence,
+                            line_rects=(rect,),
+                            line_texts=(text,),
+                        )
+                    )
+                continue
+            state.block_id = len(result)
+            result.append(state)
+        return result
+
     # ------------------------------------------------------------ translation
     def _pump_translation_queue(self) -> None:
-        if self._active_rid is not None:
+        if self._failed:
+            if not self._active:
+                self._set_busy(False)
             return
-        while self._queue:
+        while self._queue and len(self._active) < MAX_CONCURRENT_TRANSLATIONS:
             index = self._queue.pop(0)
             if index < 0 or index >= len(self._blocks):
                 continue
@@ -208,12 +248,19 @@ class ScreenTranslator(QObject):
             block.status = "translating"
             block.translation = ""
             block.error = ""
-            self._draft = ""
-            self._active_block = index
-            self._active_source = block.source
+            request_id = self._service.translate(
+                block.source, self._target_code, replace_active=False
+            )
+            self._active[request_id] = index
+            self._drafts[request_id] = ""
+
+        if self._active:
             self._emit_blocks()
-            self._emit_status(f"正在翻译第 {index + 1}/{len(self._blocks)} 段…", "busy")
-            self._active_rid = self._service.translate(block.source, self._target_code)
+            done_count = sum(1 for block in self._blocks if block.status == "done")
+            self._emit_status(
+                f"正在翻译 {len(self._active)} 段 · 已完成 {done_count}/{len(self._blocks)} 段…",
+                "busy",
+            )
             return
 
         self._set_busy(False)
@@ -224,71 +271,77 @@ class ScreenTranslator(QObject):
             )
 
     def _on_service_meta(self, rid: int, model: str, target: str) -> None:
-        if rid != self._active_rid or self._active_block is None:
+        if rid not in self._active or self._failed:
             return
+        done_count = sum(1 for block in self._blocks if block.status == "done")
         self._emit_status(
-            f"正在用 {model} 翻译第 {self._active_block + 1}/{len(self._blocks)} 段…",
+            f"正在用 {model} 翻译 {len(self._active)} 段 · 已完成 {done_count}/{len(self._blocks)} 段…",
             "busy",
         )
 
     def _on_service_delta(self, rid: int, piece: str) -> None:
-        if rid != self._active_rid or self._active_block is None:
+        index = self._active.get(rid)
+        if index is None:
             return
-        self._draft += piece
-        if 0 <= self._active_block < len(self._blocks):
-            self._blocks[self._active_block].translation = self._draft
+        self._drafts[rid] = self._drafts.get(rid, "") + piece
+        if 0 <= index < len(self._blocks):
+            self._blocks[index].translation = self._drafts[rid]
             self._emit_blocks()
 
     def _on_service_succeeded(self, rid: int, elapsed: float) -> None:
-        if rid != self._active_rid:
+        index = self._active.pop(rid, None)
+        if index is None:
             return
-        index = self._active_block
-        final = self._draft.strip()
-        self._active_rid = None
-        self._active_block = None
-        self._draft = ""
+        final = self._drafts.pop(rid, "").strip()
         if index is not None and 0 <= index < len(self._blocks):
             block = self._blocks[index]
-            if block.source == self._active_source and final:
+            if final:
                 block.translation = final
                 block.status = "done"
                 block.error = ""
+            else:
+                block.status = "error"
+                block.error = "模型没有返回译文"
         self._emit_blocks()
-        self._pump_translation_queue()
+        if not self._failed:
+            self._pump_translation_queue()
 
     def _on_service_failed(self, rid: int, message: str, hint: str) -> None:
-        if rid != self._active_rid:
+        index = self._active.pop(rid, None)
+        if index is None:
             return
-        index = self._active_block
-        self._active_rid = None
-        self._active_block = None
-        self._draft = ""
         self._queue = []
         if index is not None and 0 <= index < len(self._blocks):
             block = self._blocks[index]
             block.status = "error"
             block.translation = ""
             block.error = message
+        self._drafts.clear()
+        if self._active:
+            self._service.cancel()
+            self._active.clear()
+        self._failed = True
         self._set_busy(False)
         self._emit_blocks()
         self._emit_error(f"{message}：{hint}" if hint else message)
         self._emit_status("翻译失败 · 点击「重试」", "error")
 
     def _on_service_cancelled(self, rid: int) -> None:
-        if rid != self._active_rid:
+        index = self._active.pop(rid, None)
+        if index is None:
             return
-        index = self._active_block
-        self._active_rid = None
-        self._active_block = None
-        self._draft = ""
+        self._drafts.pop(rid, None)
         if index is not None and 0 <= index < len(self._blocks):
             block = self._blocks[index]
             if block.status == "translating":
                 block.status = "pending"
                 block.translation = ""
                 self._emit_blocks()
-        self._set_busy(False)
-        self._emit_status("翻译已取消 · 点击「翻译」重新开始", "idle")
+        if self._active:
+            self._pump_translation_queue()
+        else:
+            self._set_busy(False)
+            self._emit_status("翻译已取消 · 点击「翻译」重新开始", "idle")
 
     # ----------------------------------------------------------------- emitters
     def _set_busy(self, busy: bool) -> None:

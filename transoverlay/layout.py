@@ -19,6 +19,7 @@ ORIGINAL_FONT_FACTOR = 0.88
 FONT_WIDTH_CALIBRATION = 0.95
 MIN_RENDER_FONT_PX = 8
 SLOT_PADDING_X = 2.0
+_NATURAL_BREAK_AFTER = frozenset("，。；：、！？,.;:!?…）”’》】」』")
 
 
 @dataclass(frozen=True)
@@ -183,6 +184,7 @@ def _flow_once(
     canvas_height: float,
     *,
     max_line_width: float | None = None,
+    prefer_natural: bool = False,
 ) -> tuple[list[str], str]:
     """Put the longest fitting prefix of ``remaining`` into each slot."""
     chunks: list[str] = []
@@ -210,9 +212,23 @@ def _flow_once(
         if length <= 0:
             chunks.append("")
             continue
-        chunk = remaining[start : start + length]
-        remaining = remaining[start + length :].lstrip()
-        chunks.append(chunk.rstrip())
+        original = remaining[start : start + length]
+        rest = remaining[start + length :]
+        cut = 0
+        if prefer_natural:
+            trimmed = original.rstrip()
+            floor = max(1, int(len(trimmed) * 0.55))
+            for position in range(len(trimmed) - 1, floor - 1, -1):
+                if trimmed[position] in _NATURAL_BREAK_AFTER:
+                    cut = position + 1
+                    break
+        if cut and cut < len(original):
+            chunk = original[:cut].rstrip()
+            remaining = (original[cut:] + rest).lstrip()
+        else:
+            chunk = original.rstrip()
+            remaining = rest.lstrip()
+        chunks.append(chunk)
     return chunks, remaining
 
 
@@ -238,12 +254,14 @@ def _balanced_chunks(
     if low >= max_width:
         return None
     _chunks, low_remaining = _flow_once(
-        text, rects, font, canvas_width, canvas_height, max_line_width=low
+        text, rects, font, canvas_width, canvas_height,
+        max_line_width=low, prefer_natural=True,
     )
     if not low_remaining:
         return None  # even a very narrow line fits; keep the normal greedy flow
     _chunks, high_remaining = _flow_once(
-        text, rects, font, canvas_width, canvas_height, max_line_width=max_width
+        text, rects, font, canvas_width, canvas_height,
+        max_line_width=max_width, prefer_natural=True,
     )
     if high_remaining:
         return None
@@ -251,14 +269,16 @@ def _balanced_chunks(
     for _ in range(14):
         mid = (lo + hi) / 2.0
         _chunks, remaining = _flow_once(
-            text, rects, font, canvas_width, canvas_height, max_line_width=mid
+            text, rects, font, canvas_width, canvas_height,
+            max_line_width=mid, prefer_natural=True,
         )
         if remaining:
             lo = mid
         else:
             hi = mid
     chunks, remaining = _flow_once(
-        text, rects, font, canvas_width, canvas_height, max_line_width=hi
+        text, rects, font, canvas_width, canvas_height,
+        max_line_width=hi, prefer_natural=True,
     )
     if remaining:
         return None

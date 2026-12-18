@@ -217,7 +217,8 @@ class SettingsDialog(QDialog):
         service_layout.addWidget(
             self._help_label(
                 "推荐 qwen2.5:7b（约 4.7 GB）；显存较小时可选 qwen2.5:3b 或 qwen2.5:1.5b。"
-                "未手动指定模型时，会自动优先选择更合适的已安装模型。",
+                "未手动指定模型时，会自动优先选择更合适的已安装模型。"
+                "deepseek-r1 等推理模型明显更慢，不建议用于实时翻译。",
                 service_frame,
             )
         )

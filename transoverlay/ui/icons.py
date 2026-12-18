@@ -37,6 +37,8 @@ def _draw_icon(name: str, color: str, size: int) -> QPixmap:
     if name == "close":
         painter.drawLine(QPointF(6.5 * s, 6.5 * s), QPointF(17.5 * s, 17.5 * s))
         painter.drawLine(QPointF(17.5 * s, 6.5 * s), QPointF(6.5 * s, 17.5 * s))
+    elif name == "minimize":
+        painter.drawLine(QPointF(6.0 * s, 12.5 * s), QPointF(18.0 * s, 12.5 * s))
     elif name == "check":
         painter.drawPolyline(
             [QPointF(5 * s, 12.6 * s), QPointF(9.8 * s, 17.3 * s), QPointF(19 * s, 7.4 * s)]
