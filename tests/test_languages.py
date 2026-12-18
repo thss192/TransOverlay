@@ -65,3 +65,15 @@ def test_every_non_auto_target_has_prompt_name():
         else:
             assert target.prompt_name
             assert languages.target_label(target.code) == target.label
+
+
+def test_chinese_prompt_has_terminology_and_structure_rules():
+    messages, _resolved = languages.build_messages("composability", "zh-CN")
+    system = messages[0]["content"]
+    assert "composability = 可组合性" in system
+    assert "Never translate composability as 可复用性" in system
+    assert "Do not add numbering" in system
+    assert "citations such as [4]" in system
+    assert "Do not invent" in system
+    other, _resolved = languages.build_messages("composability", "ja")
+    assert "可组合性" not in other[0]["content"]

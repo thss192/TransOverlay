@@ -87,3 +87,43 @@ def test_invalid_rects_are_ignored_and_rects_are_clamped():
 
 def test_empty_input_returns_no_blocks():
     assert group_lines_into_blocks([]) == []
+
+
+def test_bullet_and_indented_paragraph_start_new_blocks():
+    lines = [
+        line("Intro ends here:", 0.05, 0.100, 0.80, 0.04),
+        line("· First bullet starts here", 0.08, 0.150, 0.80, 0.04),
+        line("and continues here.", 0.10, 0.200, 0.80, 0.04),
+        line("Final paragraph begins and continues", 0.07, 0.250, 0.80, 0.04),
+        line("more of final.", 0.05, 0.300, 0.80, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert [block.text for block in blocks] == [
+        "Intro ends here:",
+        "· First bullet starts here\nand continues here.",
+        "Final paragraph begins and continues\nmore of final.",
+    ]
+
+
+def test_small_citation_fragment_on_same_row_is_attached_to_sentence():
+    lines = [
+        line("In the static setting, temporal composability reduces to lexical scoping (e.g., RAII", 0.05, 0.10, 0.80, 0.04),
+        line("[4],", 0.86, 0.10, 0.04, 0.04),
+        line("In the dynamic setting, both dimensions become harder.", 0.05, 0.25, 0.80, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 2
+    assert blocks[0].text.endswith("RAII [4],")
+    assert len(blocks[0].line_rects) == 1
+
+
+def test_suspicious_gap_detection_distinguishes_missing_line_from_tight_paragraph():
+    from transoverlay.ocr import _has_suspicious_gap
+
+    def entry(y, height=30.0):
+        return {"x0": 50.0, "x1": 850.0, "y0": y, "y1": y + height, "conf": 0.99, "text": "x"}
+
+    tight = [entry(100), entry(133), entry(166)]
+    gapped = [entry(100), entry(133), entry(204), entry(237)]
+    assert _has_suspicious_gap(tight, 660) is False
+    assert _has_suspicious_gap(gapped, 660) is True

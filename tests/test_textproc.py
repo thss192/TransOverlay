@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from transoverlay.textproc import strip_reasoning_stream
+from transoverlay.textproc import prepare_translation_source, strip_reasoning_stream
 
 
 def _run(chunks):
@@ -40,3 +40,30 @@ def test_partial_think_prefix_at_eof_is_not_lost():
 def test_think_only_with_empty_answer_yields_nothing():
     assert _run(["<think>something</think>"]) == ""
     assert _run(["</think>answer"]) == "</think>answer"
+
+
+def test_prepare_translation_source_joins_wrapped_lines_and_dehyphenates():
+    source = prepare_translation_source(
+        [
+            "To characterize the requirements of dynamic composition, we identify two orthogonal dimen-",
+            "sions beyond the well-studied algebraic aspects of composition:",
+        ]
+    )
+    assert source == (
+        "To characterize the requirements of dynamic composition, we identify two orthogonal "
+        "dimensions beyond the well-studied algebraic aspects of composition:"
+    )
+
+
+def test_prepare_translation_source_keeps_bullet_and_joins_component():
+    source = prepare_translation_source(
+        [
+            "· Spatial composability addresses the space dimension: components must be able to",
+            "declare, discover, and resolve their dependencies in a structured and verifiable manner.",
+            "This requires managing dependency topology and coordinating com-",
+            "ponent lifecycles in response to dependency changes.",
+        ]
+    )
+    assert source.startswith("• Spatial composability")
+    assert "coordinating component lifecycles" in source
+    assert "\n" not in source

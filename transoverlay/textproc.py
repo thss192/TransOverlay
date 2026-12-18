@@ -2,10 +2,45 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+_BULLET_RE = re.compile(r"^\s*([•●▪◦·∙‣])\s*")
+
+
+def prepare_translation_source(lines: Iterable[str]) -> str:
+    """Join OCR visual lines into one clean paragraph/list-item for the LLM.
+
+    - Repairs words hyphenated only because of a line wrap (``dimen-`` +
+      ``sions`` -> ``dimensions``).
+    - Joins wrapped lines with a single space instead of forwarding hard line
+      breaks that confuse local models.
+    - Normalises OCR bullet glyphs to ``•`` and keeps one paragraph/unit clean.
+    """
+    parts: list[str] = []
+    for raw in lines:
+        line = " ".join(str(raw).split())
+        if not line:
+            continue
+        line = _BULLET_RE.sub("• ", line)
+        if not parts:
+            parts.append(line)
+            continue
+        previous = parts[-1].rstrip()
+        following = line.lstrip()
+        if (
+            previous.endswith("-")
+            and len(previous) >= 2
+            and previous[-2].isalpha()
+            and following
+            and following[0].islower()
+        ):
+            parts[-1] = previous[:-1] + following
+        else:
+            parts[-1] = previous + " " + following
+    return " ".join(part.strip() for part in parts if part.strip())
 
 
 def strip_reasoning_stream(chunks: Iterable[str]) -> Iterator[str]:

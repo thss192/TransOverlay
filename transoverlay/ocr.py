@@ -8,8 +8,10 @@ and DPI.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
+from itertools import pairwise
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
@@ -27,6 +29,11 @@ TILE_OVERLAP = 50
 MIN_CONFIDENCE = 0.4
 LINE_GAP_FACTOR = 0.8
 HORIZONTAL_OVERLAP_RATIO = 0.35
+_NEW_UNIT_RE = re.compile(r"^\s*(?:[•●▪◦·∙‣\-–—*]|\d{1,2}[\.、)]|[A-Za-z][\.\)])\s+")
+_TERMINAL_RE = re.compile(r"[\.!?。！？:：]\s*$")
+_ROW_FRAGMENT_RE = re.compile(
+    r"^\s*[\[\(（]?\s*[0-9一二三四五六七八九十]+\s*[\]\)）]?[.,，。;；、]*\s*$"
+)
 
 
 @dataclass(frozen=True)
@@ -88,6 +95,8 @@ def group_lines_into_blocks(lines: list[OcrLine]) -> list[OcrBlock]:
     # line's own height reorders tightly packed lines when their OCR heights
     # vary by a few pixels, which used to split one paragraph into fragments.)
     cleaned.sort(key=lambda item: (item.rect[1], item.rect[0]))
+    cleaned = _merge_row_fragments(cleaned)
+    cleaned.sort(key=lambda item: (item.rect[1], item.rect[0]))
 
     groups: list[dict] = []
     for line in cleaned:
@@ -96,6 +105,8 @@ def group_lines_into_blocks(lines: list[OcrLine]) -> list[OcrBlock]:
         best_index = -1
         best_gap = float("inf")
         for index, group in enumerate(groups):
+            if _starts_new_block(line, group["lines"][-1]):
+                continue
             gx, gy, gx2, gy2 = group["rect"]
             gap = y - gy2
             if gap < -0.35 * h or gap > LINE_GAP_FACTOR * h:
@@ -157,6 +168,118 @@ def _tile_bands(height: int) -> list[tuple[int, int]]:
     return bands
 
 
+def _merge_ocr_entries(entries: list[dict]) -> list[dict]:
+    """Merge duplicate boxes from overlapping OCR passes.
+
+    The same visual line can be found by two passes with slightly different
+    boxes.  When one box is only a small fragment inside a wider line (for
+    example an isolated citation at the end of a sentence), keep the wider
+    complete line.  Otherwise prefer the more confident reading, with text
+    length as the tie-breaker.
+    """
+    entries.sort(key=lambda entry: ((entry["y0"] + entry["y1"]) / 2.0, entry["x0"]))
+    kept: list[dict] = []
+    for entry in entries:
+        cy = (entry["y0"] + entry["y1"]) / 2.0
+        entry_h = max(1.0, entry["y1"] - entry["y0"])
+        entry_w = max(1.0, entry["x1"] - entry["x0"])
+        duplicate = False
+        for index in range(len(kept) - 1, -1, -1):
+            other = kept[index]
+            other_cy = (other["y0"] + other["y1"]) / 2.0
+            other_h = max(1.0, other["y1"] - other["y0"])
+            other_w = max(1.0, other["x1"] - other["x0"])
+            if abs(cy - other_cy) > 0.35 * min(entry_h, other_h):
+                continue
+            overlap = min(entry["x1"], other["x1"]) - max(entry["x0"], other["x0"])
+            if overlap <= 0.35 * min(entry_w, other_w):
+                continue
+            duplicate = True
+            if min(entry_w, other_w) < 0.55 * max(entry_w, other_w):
+                winner = entry if entry_w > other_w else other
+            else:
+                if abs(entry["conf"] - other["conf"]) <= 0.03:
+                    # Same reading overall confidence: the longer text often
+                    # keeps a leading bullet glyph or punctuation the other
+                    # pass dropped.
+                    entry_key = (len(entry["text"]), entry["conf"])
+                    other_key = (len(other["text"]), other["conf"])
+                else:
+                    entry_key = (entry["conf"], len(entry["text"]))
+                    other_key = (other["conf"], len(other["text"]))
+                winner = entry if entry_key > other_key else other
+            kept[index] = winner
+            break
+        if not duplicate:
+            kept.append(entry)
+    kept.sort(key=lambda entry: (entry["y0"], entry["x0"]))
+    return kept
+
+
+def _merge_row_fragments(lines: list[OcrLine]) -> list[OcrLine]:
+    """Attach tiny same-row citation fragments back to their sentence line."""
+    ordered = sorted(lines, key=lambda line: (line.rect[1] + line.rect[3] / 2.0, line.rect[0]))
+    used: set[int] = set()
+    merged: list[OcrLine] = []
+    for index, line in enumerate(ordered):
+        if index in used:
+            continue
+        text = line.text
+        x, y, width, height = line.rect
+        right = x + width
+        confidence = line.confidence
+        for other_index in range(index + 1, len(ordered)):
+            if other_index in used:
+                continue
+            other = ordered[other_index]
+            ox, oy, ow, oh = other.rect
+            if abs((oy + oh / 2.0) - (y + height / 2.0)) > 0.35 * min(height, oh):
+                continue
+            gap = ox - right
+            if gap > 0.04:
+                break
+            if gap < -0.01 or not _ROW_FRAGMENT_RE.match(other.text):
+                continue
+            used.add(other_index)
+            text = f"{text} {other.text.strip()}".strip()
+            new_right = max(right, ox + ow)
+            right = new_right
+            width = new_right - x
+            height = max(y + height, oy + oh) - y
+            confidence = max(confidence, other.confidence)
+        merged.append(OcrLine(text=text, rect=(x, y, width, height), confidence=confidence))
+    return merged
+
+
+def _starts_new_block(line: OcrLine, previous_line: OcrLine) -> bool:
+    """Detect bullets, numbered items and terminal-punctuation/indent breaks."""
+    if _NEW_UNIT_RE.match(line.text):
+        return True
+    return bool(
+        _TERMINAL_RE.search(previous_line.text)
+        and abs(line.rect[0] - previous_line.rect[0]) > 0.012
+    )
+
+
+def _has_suspicious_gap(entries: list[dict], image_height: int) -> bool:
+    """A vertical gap much larger than the line pitch suggests missing lines."""
+    if len(entries) < 3:
+        return False
+    heights = sorted(max(1.0, entry["y1"] - entry["y0"]) for entry in entries)
+    median_height = heights[len(heights) // 2]
+    ordered = sorted(entries, key=lambda entry: (entry["y0"] + entry["y1"]) / 2.0)
+    for previous, following in pairwise(ordered):
+        previous_w = previous["x1"] - previous["x0"]
+        following_w = following["x1"] - following["x0"]
+        overlap = min(previous["x1"], following["x1"]) - max(previous["x0"], following["x0"])
+        if overlap <= 0.35 * max(1.0, min(previous_w, following_w)):
+            continue
+        gap = following["y0"] - previous["y1"]
+        if gap > max(0.02 * image_height, 0.8 * median_height):
+            return True
+    return False
+
+
 class RapidOcrEngine:
     """Lazy wrapper around ``rapidocr_onnxruntime`` (CPU, fully local)."""
 
@@ -197,50 +320,64 @@ class RapidOcrEngine:
         width, height = float(working.width()), float(working.height())
         tiled = working.height() > TILE_TRIGGER_HEIGHT
         bands = _tile_bands(working.height()) if tiled else [(0, working.height())]
-        raw: list[dict] = []
         try:
             import numpy as np
 
             bgr = _qimage_to_bgr(working)
-            for band_top, band_bottom in bands:
-                # RapidOCR's detector/recogniser is noticeably less reliable on
-                # some text lines when they touch the captured crop's edges or
-                # the input has certain aspect ratios.  A replicate-padded
-                # border made recognition stable in our live desktop tests.
-                padded = np.pad(
-                    bgr[band_top:band_bottom],
-                    ((OCR_PADDING, OCR_PADDING), (OCR_PADDING, OCR_PADDING), (0, 0)),
-                    mode="edge",
-                )
-                result, _elapsed = engine(padded)
-                band_height = band_bottom - band_top
-                for item in result or []:
-                    try:
-                        box, text, score = item[0], item[1], item[2]
-                        xs = [float(point[0]) - OCR_PADDING for point in box]
-                        ys = [float(point[1]) - OCR_PADDING for point in box]
-                    except (TypeError, ValueError, IndexError):
-                        logger.debug("Skipping malformed RapidOCR result item", exc_info=True)
-                        continue
-                    text = str(text).strip()
-                    if not text:
-                        continue
-                    x0, x1 = min(xs), max(xs)
-                    y0, y1 = min(ys), max(ys)
-                    if tiled and (y0 <= 1 or y1 >= band_height - 1):
-                        # Cut by a tile boundary: the overlapping band contains
-                        # the complete version of this line.
-                        continue
-                    raw.append(
-                        {
-                            "text": text,
-                            "x0": x0,
-                            "x1": x1,
-                            "y0": y0 + band_top,
-                            "y1": y1 + band_top,
-                            "conf": float(score),
-                        }
+
+            def collect(use_bands: list[tuple[int, int]], cut_guard: bool) -> list[dict]:
+                raw: list[dict] = []
+                for band_top, band_bottom in use_bands:
+                    # RapidOCR's detector/recogniser is noticeably less reliable
+                    # on some text lines when they touch the captured crop's
+                    # edges or the input has certain aspect ratios.  A
+                    # replicate-padded border made recognition stable in live
+                    # desktop tests.
+                    padded = np.pad(
+                        bgr[band_top:band_bottom],
+                        ((OCR_PADDING, OCR_PADDING), (OCR_PADDING, OCR_PADDING), (0, 0)),
+                        mode="edge",
                     )
+                    result, _elapsed = engine(padded)
+                    band_height = band_bottom - band_top
+                    for item in result or []:
+                        try:
+                            box, text, score = item[0], item[1], item[2]
+                            xs = [float(point[0]) - OCR_PADDING for point in box]
+                            ys = [float(point[1]) - OCR_PADDING for point in box]
+                        except (TypeError, ValueError, IndexError):
+                            logger.debug("Skipping malformed RapidOCR result item", exc_info=True)
+                            continue
+                        text = str(text).strip()
+                        if not text:
+                            continue
+                        x0, x1 = min(xs), max(xs)
+                        y0, y1 = min(ys), max(ys)
+                        if cut_guard and (y0 <= 1 or y1 >= band_height - 1):
+                            # Cut by a tile boundary: the overlapping band
+                            # contains the complete version of this line.
+                            continue
+                        raw.append(
+                            {
+                                "text": text,
+                                "x0": x0,
+                                "x1": x1,
+                                "y0": y0 + band_top,
+                                "y1": y1 + band_top,
+                                "conf": float(score),
+                            }
+                        )
+                return _merge_ocr_entries(raw)
+
+            kept = collect(bands, tiled)
+            if not tiled and _has_suspicious_gap(kept, working.height()):
+                # Single-pass OCR occasionally skips a dense line in the
+                # middle of a tight paragraph.  Re-read the page in overlapping
+                # tiles and merge the two readings by position; each pass has
+                # missed different lines in our live paper screenshots.
+                logger.info("OCR line gap detected; retrying with overlapping tiles")
+                alternate = collect(_tile_bands(working.height()), True)
+                kept = _merge_ocr_entries(kept + alternate)
         except OcrError:
             raise
         except Exception as exc:
@@ -250,30 +387,6 @@ class RapidOcrEngine:
                 "请缩小悬浮窗区域后重试，或查看日志了解详情。",
             ) from exc
 
-        # A line can be found by both overlapping tiles; keep the more
-        # confident copy.  Vertical-centre + horizontal-overlap matching keeps
-        # adjacent lines (even tightly spaced ones) separate.
-        raw.sort(key=lambda r: ((r["y0"] + r["y1"]) / 2.0, r["x0"]))
-        kept: list[dict] = []
-        for entry in raw:
-            cy = (entry["y0"] + entry["y1"]) / 2.0
-            entry_h = max(1.0, entry["y1"] - entry["y0"])
-            duplicate = False
-            for index in range(len(kept) - 1, -1, -1):
-                other = kept[index]
-                other_cy = (other["y0"] + other["y1"]) / 2.0
-                other_h = max(1.0, other["y1"] - other["y0"])
-                if abs(cy - other_cy) > 0.35 * min(entry_h, other_h):
-                    continue
-                overlap = min(entry["x1"], other["x1"]) - max(entry["x0"], other["x0"])
-                min_width = max(1.0, min(entry["x1"] - entry["x0"], other["x1"] - other["x0"]))
-                if overlap > 0.35 * min_width:
-                    duplicate = True
-                    if entry["conf"] > other["conf"]:
-                        kept[index] = entry
-                    break
-            if not duplicate:
-                kept.append(entry)
         kept.sort(key=lambda r: (r["y0"], r["x0"]))
         lines: list[OcrLine] = []
         for entry in kept:

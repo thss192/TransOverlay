@@ -332,7 +332,7 @@ def test_multiline_block_keeps_original_line_rects_for_font_matching(qapp, make_
     overlay.translate_button.click()
     assert wait_until(qapp, lambda: _all_done(overlay, count=2), 3.0)
     paragraph, heading = overlay._blocks
-    assert paragraph.source == f"{sample}\n{sample}"
+    assert paragraph.source == f"{sample} {sample}"
     assert paragraph.line_rects == (lines[0].rect, lines[1].rect)
     assert heading.line_rects == (lines[2].rect,)
     canvas_width = 500.0
@@ -516,7 +516,7 @@ def test_centred_two_line_author_block_is_translated_per_line(qapp, make_overlay
     assert [block.source for block in overlay._blocks] == [
         "Author One",
         "University",
-        "Body line one.\nBody line two.",
+        "Body line one. Body line two.",
     ]
     assert overlay._blocks[0].line_rects == (lines[0].rect,)
     assert overlay._blocks[1].line_rects == (lines[1].rect,)

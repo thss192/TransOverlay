@@ -20,6 +20,7 @@ from PySide6.QtGui import QImage
 
 from .layout import centered_block_ids
 from .ocr import OcrBlock, OcrError, group_lines_into_blocks
+from .textproc import prepare_translation_source
 from .workers import TranslationService
 
 logger = logging.getLogger(__name__)
@@ -178,7 +179,9 @@ class ScreenTranslator(QObject):
 
         states: list[BlockState] = []
         for index, block in enumerate(blocks):
-            source = block.text.strip()
+            source = prepare_translation_source(
+                block.line_texts or block.text.splitlines()
+            ).strip()
             if len(source) > self._max_block_chars:
                 source = source[: self._max_block_chars].rstrip()
             states.append(
@@ -218,7 +221,7 @@ class ScreenTranslator(QObject):
                 and len(state.line_texts) == 2
             ):
                 for text, rect in zip(state.line_texts, state.line_rects):
-                    piece = text[: self._max_block_chars].rstrip()
+                    piece = prepare_translation_source([text])[: self._max_block_chars].rstrip()
                     result.append(
                         BlockState(
                             block_id=len(result),

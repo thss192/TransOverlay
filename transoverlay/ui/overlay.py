@@ -194,7 +194,8 @@ class TranslationCanvas(QWidget):
             if not block.translation.strip():
                 continue
             line_rects = block.line_rects or (block.rect,)
-            font_px = estimate_font_px(block.source, line_rects, width, height)
+            font_source = "\n".join(block.line_texts) if block.line_texts else block.source
+            font_px = estimate_font_px(font_source, line_rects, width, height)
             result = layout_translation_in_slots(
                 block.translation,
                 line_rects,
@@ -214,7 +215,8 @@ class TranslationCanvas(QWidget):
             return
         if block.translation:
             line_rects = block.line_rects or (block.rect,)
-            font_px = estimate_font_px(block.source, line_rects, width, height)
+            font_source = "\n".join(block.line_texts) if block.line_texts else block.source
+            font_px = estimate_font_px(font_source, line_rects, width, height)
             slot_layout = layout_translation_in_slots(
                 block.translation,
                 line_rects,
