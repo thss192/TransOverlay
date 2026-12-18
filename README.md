@@ -73,7 +73,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m transoverlay
 ```
 
-启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.7.0-win64.zip](dist/TransOverlay-0.7.0-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.7.0/TransOverlay.exe)。
+启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.7.1-win64.zip](dist/TransOverlay-0.7.1-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.7.1/TransOverlay.exe)。
 
 RapidOCR 在第一次点击「翻译」时初始化（通常 1–3 秒），期间工具栏显示「正在识别窗口背面的屏幕文字…」。之后每轮 OCR 通常 1–5 秒，取决于画布大小和 CPU 速度；OCR 与网络请求都在后台线程，界面不冻结。只有点击按钮才产生一次新的识别/翻译。
 
@@ -276,6 +276,22 @@ v0.6.4 截图中最后一段末尾的 `that appear, disappear, or change identit
   - 旧版本（不会回复 hello）或版本不同 → 弹出明确提示「检测到旧版 TransOverlay 正在运行，请先从托盘/任务管理器退出旧实例，再启动新版本」，不再悄悄把请求转给旧版让用户误以为新版生效。
 - **UI Automation 调研结论（本次未接入正式提取链）**：在开发环境安装了 `uiautomation 2.0.29` / `comtypes` 做了实测：当前 Edge 的 PDF 窗口只暴露 Window/Pane/TitleBar，没有 DocumentControl 或 TextPattern；Firefox、Explorer 也只暴露到 TitleBar。用 Qt `QPlainTextEdit` 窗口验证可以拿到 `TextPattern` 文本和矩形，但 `GetBoundingRectangles()` 返回的矩形数量/位置与实际三行文字并不一致，且 `uiautomation` 的 `TextRange.GetAttributeValue()` 对字体名/字号/字重仍未实现（返回不可解码的 IUnknown）。因此当前环境下“用 UIA/PDF 文本层准确拿到文字、字体、字重和行框”**不能可靠做到**，强行接入还可能读到错文本或卡住；本次没有把未验证的 UIA 路径放进正式版，仍以 OCR + 多策略补读为准。要真正实现需要为支持的浏览器/PDF 读者做原生可访问性接入或直接解析 PDF 文本层（并处理屏幕坐标映射），属于后续独立课题。
 
+### v0.7.1：修复「无法保存设置：拒绝访问」
+
+崩溃提示的路径 `C:\Users\19262\AppData\Roaming\TransOverlay` 不存在；父目录 ACL 里 `19262` 有 `FullControl`，但当前桌面进程的完整性级别是 **Low Mandatory Level**。低完整性令牌不能创建普通 `AppData\Roaming` / `AppData\Local` 下的新目录（实测手工 `mkdir` 也得到 WinError 5），所以旧版固定写 `APPDATA` 必然失败，设置只在内存生效。
+
+修复：`paths.config_dir()` / `paths.log_dir()` 不再假定第一个路径可写，而是按顺序探测，选第一个真正能创建并写入文件的目录：
+
+1. `%APPDATA%\TransOverlay`（正常桌面进程仍用这个）
+2. `%LOCALAPPDATA%\TransOverlay`
+3. 便携回退：exe 同级/版本文件夹的共享 `TransOverlay-data`（例如 `dist\TransOverlay-data`；打包 exe 专用）
+4. `%TEMP%\TransOverlay`
+5. `~/.config/TransOverlay`
+
+每个候选会创建目录并写入/删除一个探针文件确认真的可写，不再只看 ACL；写成功后删除探针。日志目录也使用同样的回退顺序。`TRANSOVERLAY_CONFIG_DIR` / `TRANSOVERLAY_LOG_DIR` 显式覆盖仍然优先且保持原有语义。
+
+在当前低完整性环境实测（源码运行、非 frozen）：`config_dir()` 回退到 `%TEMP%\dsh-…\TransOverlay`，`ConfigStore.save()` 成功并能读回；打包 exe 运行后会优先用 exe 父级的 `TransOverlay-data\config.json`，且该共享目录在替换版本文件夹后仍保留。正常权限的桌面进程不受影响，仍写 `%APPDATA%\TransOverlay\config.json`。
+
 ### 论文 / 整页密排文字
 
 以单栏论文截图这类“大画布、密排衬线小字、居中标题/作者/摘要标题 + 长摘要段落”为例：
@@ -396,7 +412,7 @@ TransOverlay/
 │  ├─ make_docs_screenshots.py      # 用真实控件重绘 README 截图
 │  └─ build.ps1                     # PyInstaller onedir 构建
 ├─ docs/                            # README 截图
-└─ tests/                           # 151 项离线测试 + 4 项可选真实环境测试
+└─ tests/                           # 153 项离线测试 + 4 项可选真实环境测试
 ```
 
 ## 开发与测试
@@ -406,7 +422,7 @@ TransOverlay/
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-默认运行 **151 项离线测试**（4 项真实环境测试跳过）：配置、语言方向与提示词（含中文术语约束）、快捷键、Ollama 流式解析/取消/错误、段落聚合与圆点/编号/缩进/句末标点边界、同排引用碎片归并、无空格编号目录项拆分、短编号标题与后续段落分离、`line_rects/line_texts`、字号估算、行槽拆分/整段文本不丢字、逐槽宽度适配、统一缩放、标点优先断行、居中/左对齐判别、高画布切条覆盖、OCR 可疑空档检测（忽略短标题和完整句后的段落间距，覆盖高 DPI 密排小空档）、纯数字/标点块不发送模型、模型输出失控保护、并发多请求与故障取消、取消忙碌翻译并清空在途块、× 退出请求、居中两行作者块按行翻译、最小化/恢复与任务栏窗口类型、译文/原文显示切换不重发请求、传统文本窗口的输入/空输入/错误/复制/返回信号、控制器在两种模式间切换、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
+默认运行 **153 项离线测试**（4 项真实环境测试跳过）：配置、配置目录不可写时的可写目录回退、语言方向与提示词（含中文术语约束）、快捷键、Ollama 流式解析/取消/错误、段落聚合与圆点/编号/缩进/句末标点边界、同排引用碎片归并、无空格编号目录项拆分、短编号标题与后续段落分离、`line_rects/line_texts`、字号估算、行槽拆分/整段文本不丢字、逐槽宽度适配、统一缩放、标点优先断行、居中/左对齐判别、高画布切条覆盖、OCR 可疑空档检测（忽略短标题和完整句后的段落间距，覆盖高 DPI 密排小空档）、纯数字/标点块不发送模型、模型输出失控保护、并发多请求与故障取消、取消忙碌翻译并清空在途块、× 退出请求、居中两行作者块按行翻译、最小化/恢复与任务栏窗口类型、译文/原文显示切换不重发请求、传统文本窗口的输入/空输入/错误/复制/返回信号、控制器在两种模式间切换、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
 
 真实 OCR 测试（RapidOCR 识别渲染的中英文图片）：
 
@@ -423,7 +439,7 @@ $env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 也可以换成 qwen2.5:7b
 .\.venv\Scripts\python.exe -m pytest -q tests\test_live_ollama.py
 ```
 
-同时开启两项时，全部 **155 项测试通过**。
+同时开启两项时，全部 **157 项测试通过**。
 
 重新生成图标或截图（截图脚本需要 Windows 系统字体）：
 

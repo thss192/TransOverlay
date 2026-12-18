@@ -443,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     store = ConfigStore()
+    logger.info("Config file: %s", store.path)
     first_run = not store.path.exists()
     config = store.load()
     provider = OllamaProvider(config.base_url, config.model)
