@@ -205,7 +205,6 @@ def render_overlay(app: QApplication, lines: list[OcrLine]):
     config = AppConfig(
         model=MODEL,
         target_language="zh-CN",
-        result_opacity=100,
         window_x=x,
         window_y=y,
         window_width=w,

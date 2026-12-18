@@ -18,7 +18,10 @@ logger = logging.getLogger(__name__)
 
 MAX_OCR_WIDTH = 1400
 OCR_PADDING = 32
-TILE_TRIGGER_HEIGHT = 500
+# Normal-sized overlay regions (a 620x380 default at 150% DPI becomes ~576px
+# tall after capture) are recognised in one pass.  Only genuinely tall crops
+# are split into tiles; splitting a 576px crop made short lines less reliable.
+TILE_TRIGGER_HEIGHT = 800
 TILE_HEIGHT = 380
 TILE_OVERLAP = 50
 MIN_CONFIDENCE = 0.4

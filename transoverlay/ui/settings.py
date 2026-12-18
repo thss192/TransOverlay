@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -279,33 +278,6 @@ class SettingsDialog(QDialog):
                 trans_frame,
             )
         )
-        trans_layout.addSpacing(3)
-
-        trans_layout.addWidget(self._field_label("译文底色不透明度", trans_frame))
-        opacity_row = QHBoxLayout()
-        opacity_row.setContentsMargins(0, 0, 0, 0)
-        opacity_row.setSpacing(10)
-        self.opacity_slider = QSlider(Qt.Orientation.Horizontal, trans_frame)
-        self.opacity_slider.setRange(0, 100)
-        self.opacity_slider.setSingleStep(5)
-        self.opacity_slider.setPageStep(10)
-        self.opacity_slider.setValue(self._config.result_opacity)
-        self.opacity_slider.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.opacity_slider.setToolTip("每个译文块背后的深色底的不透明度")
-        self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
-        self.opacity_value = QLabel(f"{self._config.result_opacity}%", trans_frame)
-        self.opacity_value.setObjectName("fieldLabel")
-        self.opacity_value.setMinimumWidth(44)
-        self.opacity_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        opacity_row.addWidget(self.opacity_slider, 1)
-        opacity_row.addWidget(self.opacity_value)
-        trans_layout.addLayout(opacity_row)
-        trans_layout.addWidget(
-            self._help_label(
-                "0% 完全透明，只显示译文文字；数值越高越能遮住背后的原文，建议 80%–100%。",
-                trans_frame,
-            )
-        )
         body.addWidget(trans_frame)
 
         # ---- Error + buttons ------------------------------------------------
@@ -391,9 +363,6 @@ class SettingsDialog(QDialog):
 
     def _on_hotkey_changed(self, _sequence) -> None:
         self._hide_error()
-
-    def _on_opacity_changed(self, value: int) -> None:
-        self.opacity_value.setText(f"{value}%")
 
     def _refresh_models(self) -> None:
         self._hide_error()
@@ -498,7 +467,6 @@ class SettingsDialog(QDialog):
             model=model,
             target_language=self._target_code,
             hotkey=hotkey.text,
-            result_opacity=self.opacity_slider.value(),
         )
         self.accept()
 

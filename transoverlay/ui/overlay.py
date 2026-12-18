@@ -3,18 +3,16 @@
 The window sits over any part of the screen.  A tiny toolbar is opaque enough
 to drag/configure it; everything below it is fully transparent except for
 translated paragraph blocks painted in place over the original screen text.
-OCR reads the screen *behind* the window because Windows excludes our window
-from capture (``SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)``).
+When the user clicks Translate, the canvas (already empty at that point) is
+blanked for a single screen grab, then restored.  The window stays visible to
+normal screenshot tools, and OCR never reads its own translated text.
 """
 
 from __future__ import annotations
 
-import ctypes
 import logging
-import os
 import time
 from collections.abc import Callable
-from ctypes import wintypes
 from functools import lru_cache
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
@@ -61,7 +59,6 @@ logger = logging.getLogger(__name__)
 TOOLBAR_HEIGHT = 36
 GEOMETRY_SAVE_DELAY_MS = 350
 COPY_FEEDBACK_MS = 1600
-WDA_EXCLUDEFROMCAPTURE = 0x11
 ORIGINAL_FONT_FACTOR = 0.88
 FONT_WIDTH_CALIBRATION = 0.95
 MIN_RENDER_FONT_PX = 8
@@ -72,27 +69,6 @@ _STATUS_COLORS = {
     "idle": "#C7D4EA",
     "error": "#FFB4BC",
 }
-
-
-def _exclude_window_from_capture(hwnd: int) -> bool:
-    """Hide this window from desktop capture while leaving it visible on screen."""
-    if os.name != "nt" or not hwnd or QGuiApplication.platformName() != "windows":
-        return False
-    try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        func = user32.SetWindowDisplayAffinity
-        func.argtypes = [wintypes.HWND, wintypes.DWORD]
-        func.restype = wintypes.BOOL
-        ok = bool(func(hwnd, WDA_EXCLUDEFROMCAPTURE))
-        if not ok:
-            logger.info(
-                "SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed: %s",
-                ctypes.get_last_error(),
-            )
-        return ok
-    except Exception:
-        logger.exception("Could not exclude overlay from screen capture")
-        return False
 
 
 def _target_button_text(code: str) -> str:
@@ -191,7 +167,6 @@ class TranslationCanvas(QWidget):
         self.setObjectName("translationCanvas")
         self.setMinimumSize(260, 140)
         self._blocks: list[BlockState] = []
-        self._result_opacity = 100
         self._hint = "把窗口移到要翻译的屏幕文字上方，点击「翻译」"
         self._error = ""
         self._blinded = False
@@ -199,10 +174,6 @@ class TranslationCanvas(QWidget):
 
     def set_blocks(self, blocks: list[BlockState]) -> None:
         self._blocks = list(blocks)
-        self.update()
-
-    def set_result_opacity(self, percent: int) -> None:
-        self._result_opacity = max(0, min(100, int(percent)))
         self.update()
 
     def set_hint(self, text: str) -> None:
@@ -214,7 +185,7 @@ class TranslationCanvas(QWidget):
         self.update()
 
     def set_blinded(self, blinded: bool) -> None:
-        """Blank the canvas briefly when OS capture exclusion is unavailable."""
+        """Blank the canvas for a single screen grab so only the content behind remains."""
         self._blinded = blinded
         self.update()
 
@@ -321,13 +292,14 @@ class TranslationCanvas(QWidget):
             box_top = min(rect.top(), top) - 1.0
             box_bottom = max(rect.bottom(), top + total_height) + 1.0
             background = QRectF(rect.x() - 2.0, box_top, rect.width() + 4.0, box_bottom - box_top)
-            alpha = round(255 * self._result_opacity / 100)
             if block.status == "translating":
                 border = QColor(125, 165, 255, 200)
             else:
                 border = QColor(176, 198, 255, 80)
             painter.setPen(QPen(border, 1.0))
-            painter.setBrush(QColor(8, 12, 21, alpha))
+            # Always fully opaque: the backing and the translated lines are one
+            # unit, fully covering the original text underneath.
+            painter.setBrush(QColor(8, 12, 21))
             painter.drawRoundedRect(background, 4, 4)
             painter.setPen(QColor("#F7FAFF"))
             offsets = self._line_offsets(layout, rect.width(), centered)
@@ -443,7 +415,6 @@ class TranslationOverlay(QWidget):
         self.service = service
         self._ocr_engine = ocr_engine or RapidOcrEngine()
         self._capture_override = capture_fn
-        self._capture_excluded = False
         self._blocks: list[BlockState] = []
         self._status_text = ""
         self._status_kind = "idle"
@@ -605,7 +576,6 @@ class TranslationOverlay(QWidget):
     # ---------------------------------------------------------------- config
     def _apply_config(self, config: AppConfig) -> None:
         self.config = config
-        self.canvas.set_result_opacity(config.result_opacity)
 
     def apply_config(self, config: AppConfig) -> None:
         self._apply_config(config)
@@ -653,10 +623,6 @@ class TranslationOverlay(QWidget):
         self.raise_()
         self.activateWindow()
         self.setFocus()
-        if not self._capture_excluded:
-            self._capture_excluded = _exclude_window_from_capture(int(self.winId()))
-            if not self._capture_excluded and self._capture_override is None:
-                logger.info("Capture exclusion unavailable; using blank-canvas fallback")
         self._sync_activity_indicator()
         QTimer.singleShot(0, self._enable_geometry_tracking)
 
@@ -832,13 +798,14 @@ class TranslationOverlay(QWidget):
         width, height = self.canvas.width(), self.canvas.height()
         if width < 16 or height < 16:
             return None
-        blinded = not self._capture_excluded
-        if blinded:
-            # Fallback for Windows versions without WDA_EXCLUDEFROMCAPTURE:
-            # blank the canvas so the grab sees only what is behind the window.
-            self.canvas.set_blinded(True)
-            QGuiApplication.processEvents()
-            time.sleep(0.06)
+        # The canvas was cleared as soon as the Translate button was pressed.
+        # Blank it explicitly for the grab so even a border/hint/old frame can
+        # never feed back into OCR, then restore it immediately.  We do not use
+        # SetWindowDisplayAffinity: the overlay must stay visible to normal
+        # screenshot tools.
+        self.canvas.set_blinded(True)
+        QGuiApplication.processEvents()
+        time.sleep(0.06)
         try:
             screen = (
                 QGuiApplication.screenAt(origin + QPoint(width // 2, height // 2))
@@ -853,9 +820,8 @@ class TranslationOverlay(QWidget):
             image = pixmap.toImage()
             return None if image.isNull() else image
         finally:
-            if blinded:
-                self.canvas.set_blinded(False)
-                self.canvas.update()
+            self.canvas.set_blinded(False)
+            self.canvas.update()
 
     # ------------------------------------------------------------------ events
     def eventFilter(self, watched, event) -> bool:

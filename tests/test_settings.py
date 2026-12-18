@@ -32,7 +32,6 @@ def test_dialog_prefills_existing_config(qapp, dialog):
         model="qwen2.5:7b",
         target_language="ja",
         hotkey="Ctrl+Alt+K",
-        result_opacity=65,
         window_x=-120,
         window_y=24,
         window_width=700,
@@ -43,9 +42,8 @@ def test_dialog_prefills_existing_config(qapp, dialog):
     assert d.model_edit.text() == "qwen2.5:7b"
     assert "日本語" in d.target_button.text()
     assert d.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText) == "Ctrl+Alt+K"
-    assert d.opacity_slider.value() == 65
-    assert d.opacity_value.text() == "65%"
     assert not hasattr(d, "restore_checkbox")
+    assert not hasattr(d, "opacity_slider")
     assert d.error_label.isHidden()
     assert d.result_config() is None
     # Probe only starts when the dialog is actually shown.
@@ -88,8 +86,6 @@ def test_save_normalises_and_returns_new_config(qapp, dialog):
     d.base_url_edit.setText("http://127.0.0.1:11434/api/")
     d.model_edit.setText("  qwen2.5:7b  ")
     d.hotkey_edit.setKeySequence("Ctrl+Alt+K")
-    d.opacity_slider.setValue(40)
-    assert d.opacity_value.text() == "40%"
     d._on_target_chosen("en")
     assert "English" in d.target_button.text()
     d._try_save()
@@ -100,14 +96,12 @@ def test_save_normalises_and_returns_new_config(qapp, dialog):
     assert result.model == "qwen2.5:7b"
     assert result.target_language == "en"
     assert result.hotkey == "Ctrl+Alt+K"
-    assert result.result_opacity == 40
     # Geometry fields not shown in the dialog survive a save unchanged.
     assert (result.window_x, result.window_y) == (-120, 24)
     assert (result.window_width, result.window_height) == (700, 420)
     # The original config object passed in must not be mutated.
     assert original.hotkey == "Alt+Shift+T"
     assert original.target_language == "auto"
-    assert original.result_opacity == 100
 
 
 def test_error_clears_when_hotkey_is_edited(qapp, dialog):
@@ -119,14 +113,6 @@ def test_error_clears_when_hotkey_is_edited(qapp, dialog):
     assert d.error_label.isHidden()
     d._try_save()
     assert d.result_config().hotkey == "Ctrl+Alt+L"
-
-
-def test_opacity_slider_label_updates(qapp, dialog):
-    d = dialog()
-    d.opacity_slider.setValue(0)
-    assert d.opacity_value.text() == "0%"
-    d.opacity_slider.setValue(100)
-    assert d.opacity_value.text() == "100%"
 
 
 def test_probe_results_populate_model_menu_and_status(qapp, dialog):

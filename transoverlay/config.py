@@ -22,7 +22,6 @@ DEFAULT_WINDOW_WIDTH = 620
 DEFAULT_WINDOW_HEIGHT = 380
 MIN_WINDOW_WIDTH = 480
 MIN_WINDOW_HEIGHT = 220
-DEFAULT_RESULT_OPACITY = 100
 
 
 def normalize_base_url(value: str) -> str:
@@ -51,9 +50,6 @@ class AppConfig:
     target_language: str = AUTO
     hotkey: str = DEFAULT_HOTKEY
     max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS
-    # Opacity (percent) of the dark backing behind each translated text block.
-    # 0 = only floating translation glyphs; 100 = fully opaque cover.
-    result_opacity: int = DEFAULT_RESULT_OPACITY
     # Geometry of the transparent screen-translation window. None = automatic.
     window_x: int | None = None
     window_y: int | None = None
@@ -95,10 +91,6 @@ def config_from_dict(raw: object) -> AppConfig:
     max_chars = raw.get("max_source_chars")
     if isinstance(max_chars, int) and not isinstance(max_chars, bool):
         cfg.max_source_chars = max(200, min(12000, max_chars))
-
-    opacity = raw.get("result_opacity")
-    if isinstance(opacity, int) and not isinstance(opacity, bool):
-        cfg.result_opacity = max(0, min(100, opacity))
 
     for axis, minimum, maximum in (
         ("window_width", MIN_WINDOW_WIDTH, 2200),

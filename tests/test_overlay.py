@@ -288,10 +288,9 @@ def test_geometry_is_persisted_to_config_on_flush(qapp, make_overlay):
     assert changed
 
 
-def test_apply_config_updates_result_opacity_and_target_label(qapp, make_overlay):
+def test_apply_config_updates_target_label(qapp, make_overlay):
     overlay, _service, provider, ocr, cfg = make_overlay()
-    overlay.apply_config(replace(cfg, result_opacity=42, target_language="ko"))
-    assert overlay.canvas._result_opacity == 42
+    overlay.apply_config(replace(cfg, target_language="ko"))
     assert "한국어" in overlay.target_button.text()
     assert provider.calls == []
     assert ocr.calls == 0
