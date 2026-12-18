@@ -32,6 +32,9 @@ HORIZONTAL_OVERLAP_RATIO = 0.35
 _NEW_UNIT_RE = re.compile(
     r"^\s*(?:[•●▪◦·∙‣–—*]\s*|-\s+|\d+(?:\.\d+)*[\.、)]\s*(?=[A-Za-z\u4e00-\u9fff])|[A-Za-z][\.\)]\s+)"
 )
+_NUMBERED_HEADING_RE = re.compile(
+    r"^\s*\d+(?:\.\d+)*[\.、)]\s*(?=[A-Za-z\u4e00-\u9fff])"
+)
 _TERMINAL_RE = re.compile(r"[\.!?。！？:：]\s*$")
 _ROW_FRAGMENT_RE = re.compile(
     r"^\s*[\[\(（]?\s*[0-9一二三四五六七八九十]+\s*[\]\)）]?[.,，。;；、]*\s*$"
@@ -257,6 +260,17 @@ def _starts_new_block(line: OcrLine, previous_line: OcrLine) -> bool:
     """Detect bullets, numbered items and terminal-punctuation/indent breaks."""
     if _NEW_UNIT_RE.match(line.text):
         return True
+    # A short numbered heading ("1.1. Dimensions of Composability") is often
+    # immediately followed by its paragraph with almost no vertical gap, and
+    # OCR frequently drops the space after "1.1.".  Do not let the paragraph's
+    # first line join the heading just because the previous line lacks a final
+    # period.  Only do this when the numbered line is much shorter than the
+    # following line, so a wrapped numbered list item stays one unit.
+    if (
+        _NUMBERED_HEADING_RE.match(previous_line.text)
+        and previous_line.rect[2] < 0.6 * line.rect[2]
+    ):
+        return True
     return bool(
         _TERMINAL_RE.search(previous_line.text)
         and abs(line.rect[0] - previous_line.rect[0]) > 0.012
@@ -291,7 +305,7 @@ def _has_suspicious_gap(entries: list[dict], image_height: int) -> bool:
         if overlap <= 0.35 * max(1.0, min(previous_w, following_w)):
             continue
         gap = following["y0"] - previous["y1"]
-        if gap > max(0.02 * image_height, 0.8 * median_height):
+        if gap > max(0.008 * image_height, 0.5 * median_height):
             return True
     return False
 

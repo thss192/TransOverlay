@@ -125,8 +125,12 @@ def test_suspicious_gap_detection_distinguishes_missing_line_from_tight_paragrap
 
     tight = [entry(100), entry(133), entry(166)]
     gapped = [entry(100), entry(133), entry(204), entry(237)]
+    one_line_missing_in_dense_text = [entry(100), entry(150), entry(177)]
     assert _has_suspicious_gap(tight, 660) is False
     assert _has_suspicious_gap(gapped, 660) is True
+    # At high DPI a missing dense line leaves a gap smaller than 2% of the
+    # page height (the old threshold missed this case).
+    assert _has_suspicious_gap(one_line_missing_in_dense_text, 1066) is True
 
 
 def test_suspicious_gap_ignores_completed_sentence_and_short_heading():
@@ -153,3 +157,15 @@ def test_numbered_table_of_contents_lines_split_even_without_spaces():
     blocks = group_lines_into_blocks(lines)
     assert len(blocks) == 4
     assert [block.line_texts for block in blocks] == [(line_item.text,) for line_item in lines]
+
+
+def test_short_numbered_heading_is_not_merged_into_its_paragraph():
+    lines = [
+        line("1.1.Dimensions of Composability", 0.09, 0.10, 0.31, 0.02),
+        line("To characterize the requirements of dynamic composition, we identify two dimensions.", 0.09, 0.125, 0.80, 0.02),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert [block.text for block in blocks] == [
+        "1.1.Dimensions of Composability",
+        "To characterize the requirements of dynamic composition, we identify two dimensions.",
+    ]
