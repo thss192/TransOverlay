@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import languages
+from .. import __version__, languages
 from ..workers import TranslationService
 from .icons import app_icon, logo_pixmap
 
@@ -47,7 +47,7 @@ class TextTranslateWindow(QWidget):
         self._copy_reset_timer.setInterval(1400)
         self._copy_reset_timer.timeout.connect(self._reset_copy_label)
 
-        self.setWindowTitle("TransOverlay · 文本翻译")
+        self.setWindowTitle(f"TransOverlay {__version__} · 文本翻译")
         self.setWindowIcon(app_icon())
         self.resize(860, 640)
         self.setMinimumSize(640, 480)

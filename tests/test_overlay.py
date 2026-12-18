@@ -247,21 +247,51 @@ def test_settings_reset_clears_results_without_auto_translation(qapp, make_overl
     assert ocr.calls == 1
 
 
-def test_duplicate_clicks_while_busy_are_ignored(qapp, make_overlay):
+def test_repeated_translate_while_busy_is_ignored_and_button_offers_cancel(qapp, make_overlay):
     provider = FakeProvider(["a", "b"], delay=0.06)
     overlay, _service, _provider, ocr, _cfg = make_overlay(provider)
     overlay.show_window()
     overlay.translate_button.click()
     assert wait_until(qapp, lambda: overlay._translator.busy, 2.0)
-    assert not overlay.translate_button.isEnabled()
-    assert overlay.translate_button.text() == "翻译中…"
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "取消"
     assert overlay.spinner._timer.isActive()
     overlay.translate_now()
-    overlay.translate_button.click()
+    overlay.translate_now()
     assert wait_until(qapp, lambda: _all_done(overlay), 3.0)
     assert ocr.calls == 1
     assert len(provider.calls) == 1
     assert overlay.translate_button.isEnabled()
+
+
+def test_cancel_during_translation_stops_queue_and_resets_button(qapp, make_overlay):
+    provider = FakeProvider(["a", "b", "c"], delay=0.12)
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(provider)
+    overlay.show_window()
+    overlay.translate_button.click()
+    assert wait_until(qapp, lambda: overlay._translator.busy and len(provider.calls) == 1, 2.0)
+    assert overlay.translate_button.text() == "取消"
+    overlay.translate_button.click()
+    settle(qapp, 0.08)
+    assert not overlay._translator.busy
+    assert overlay.translate_button.isEnabled()
+    assert overlay.translate_button.text() == "翻译"
+    assert "已取消" in overlay._status_text
+    assert not overlay.spinner._timer.isActive()
+    assert all(block.status != "translating" for block in overlay._blocks)
+    calls = len(provider.calls)
+    settle(qapp, 0.3)
+    assert len(provider.calls) == calls
+
+
+def test_close_button_requests_application_quit(qapp, make_overlay):
+    overlay, _service, _provider, _ocr, _cfg = make_overlay()
+    requested = []
+    overlay.quitRequested.connect(lambda: requested.append(True))
+    overlay.show_window()
+    overlay.close_button.click()
+    assert requested == [True]
+    assert "退出" in overlay.close_button.toolTip()
 
 
 def test_copy_button_copies_all_done_translations(qapp, make_overlay):

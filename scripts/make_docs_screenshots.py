@@ -72,7 +72,7 @@ class _DemoOcr:
     def __init__(self, lines: list[OcrLine]) -> None:
         self._lines = lines
 
-    def recognize(self, image):
+    def recognize(self, image, progress=None):
         return list(self._lines)
 
 

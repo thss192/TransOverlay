@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import languages
+from .. import __version__, languages
 from ..config import (
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
@@ -318,6 +318,7 @@ class TranslationOverlay(QWidget):
     configChanged = Signal()
     settingsRequested = Signal()
     textModeRequested = Signal()
+    quitRequested = Signal()
     dismissed = Signal()
 
     def __init__(
@@ -343,7 +344,7 @@ class TranslationOverlay(QWidget):
         self._drag_offset = QPoint()
 
         self.setObjectName("liveOverlay")
-        self.setWindowTitle("TransOverlay · 屏幕翻译")
+        self.setWindowTitle(f"TransOverlay {__version__} · 屏幕翻译")
         self.setWindowIcon(app_icon())
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -455,7 +456,7 @@ class TranslationOverlay(QWidget):
         self.translate_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.translate_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.translate_button.setToolTip("抓取窗口背面的屏幕文字并翻译（Ctrl+Enter）")
-        self.translate_button.clicked.connect(self.translate_now)
+        self.translate_button.clicked.connect(self._on_translate_button_clicked)
         self.show_translation_button = QPushButton("原文", self.toolbar)
         self.show_translation_button.setObjectName("glassPillButton")
         self.show_translation_button.setFixedSize(52, 26)
@@ -478,9 +479,9 @@ class TranslationOverlay(QWidget):
         )
         self.minimize_button.clicked.connect(self.minimize_window)
         self.close_button = self._icon_button(
-            "close", "隐藏悬浮窗（Esc）", "#DCE7FA", "closeButton"
+            "close", "退出 TransOverlay（Esc 仅隐藏到托盘）", "#DCE7FA", "closeButton"
         )
-        self.close_button.clicked.connect(self.hide_window)
+        self.close_button.clicked.connect(self.quitRequested.emit)
 
         bar.addWidget(logo)
         bar.addWidget(brand)
@@ -513,7 +514,7 @@ class TranslationOverlay(QWidget):
         self._copy_shortcut.activated.connect(self.copy_translations)
         self._translate_shortcut = QShortcut(QKeySequence("Ctrl+Return"), self)
         self._translate_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-        self._translate_shortcut.activated.connect(self.translate_now)
+        self._translate_shortcut.activated.connect(self._on_translate_button_clicked)
 
     # ---------------------------------------------------------------- config
     def _apply_config(self, config: AppConfig) -> None:
@@ -543,6 +544,18 @@ class TranslationOverlay(QWidget):
     def translate_now(self) -> None:
         """Button/shortcut entry point: capture, OCR and translate once."""
         self._translator.translate_now()
+
+    def _on_translate_button_clicked(self) -> None:
+        if self._translator.busy:
+            self.cancel_translation()
+        else:
+            self.translate_now()
+
+    def cancel_translation(self) -> None:
+        if not self._translator.busy:
+            return
+        self._translator.cancel()
+        self._on_status_changed("翻译已取消 · 点击「翻译」重新开始", "idle")
 
     def toggle_translation_visibility(self) -> None:
         if not any(block.status == "done" and block.translation.strip() for block in self._blocks):
@@ -654,11 +667,13 @@ class TranslationOverlay(QWidget):
         self._refresh_status_label()
         self.status_label.setToolTip(text)
         if kind == "busy":
-            self.translate_button.setEnabled(False)
-            self.translate_button.setText("翻译中…")
+            self.translate_button.setEnabled(True)
+            self.translate_button.setText("取消")
+            self.translate_button.setToolTip("取消当前的识别/翻译任务（Ctrl+Enter）")
         else:
             self.translate_button.setEnabled(True)
             self.translate_button.setText("重试" if kind == "error" else "翻译")
+            self.translate_button.setToolTip("抓取窗口背面的屏幕文字并翻译（Ctrl+Enter）")
         self._sync_activity_indicator()
 
     def _on_error_changed(self, text: str) -> None:
@@ -826,8 +841,8 @@ class TranslationOverlay(QWidget):
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event) -> None:
-        event.ignore()
-        self.hide_window()
+        event.accept()
+        self.quitRequested.emit()
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:

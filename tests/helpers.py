@@ -59,7 +59,7 @@ class FakeOcrEngine:
         self.error = error
         self.calls = 0
 
-    def recognize(self, image):
+    def recognize(self, image, progress=None):
         self.calls += 1
         if self.error is not None:
             raise self.error

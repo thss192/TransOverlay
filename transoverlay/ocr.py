@@ -340,7 +340,7 @@ class RapidOcrEngine:
             ) from exc
         return self._engine
 
-    def recognize(self, image: QImage) -> list[OcrLine]:
+    def recognize(self, image: QImage, progress=None) -> list[OcrLine]:
         if image is None or image.isNull():
             return []
         engine = self._ensure_engine()
@@ -352,6 +352,14 @@ class RapidOcrEngine:
         width, height = float(working.width()), float(working.height())
         tiled = working.height() > TILE_TRIGGER_HEIGHT
         bands = _tile_bands(working.height()) if tiled else [(0, working.height())]
+
+        def notify(text: str) -> None:
+            if progress is not None:
+                try:
+                    progress(text)
+                except Exception:
+                    logger.debug("OCR progress callback failed", exc_info=True)
+
         try:
             import numpy as np
 
@@ -401,6 +409,7 @@ class RapidOcrEngine:
                         )
                 return _merge_ocr_entries(raw)
 
+            notify("正在识别文字 · 第 1 遍…")
             kept = collect(bands, tiled)
             # OCR occasionally skips a dense line in a tight paragraph, and
             # different segmentation strategies miss *different* lines.  Keep
@@ -417,10 +426,11 @@ class RapidOcrEngine:
                     (_tile_bands(working.height()), True),
                     (_tile_bands(working.height(), 300, 80), True),
                 ]
-            for alternate_bands, alternate_cut_guard in alternatives:
+            for alternate_index, (alternate_bands, alternate_cut_guard) in enumerate(alternatives, start=2):
                 if not _has_suspicious_gap(kept, working.height()):
                     break
                 logger.info("OCR line gap detected; retrying with alternate segmentation")
+                notify(f"正在识别文字 · 补读第 {alternate_index} 遍…")
                 alternate = collect(alternate_bands, alternate_cut_guard)
                 kept = _merge_ocr_entries(kept + alternate)
         except OcrError:

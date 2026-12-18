@@ -80,6 +80,34 @@ def notify_existing_instance(name: str) -> bool:
     return True
 
 
+def probe_existing_instance(name: str, timeout_ms: int = 650) -> tuple[bool, str]:
+    """Ask an existing instance for its version.
+
+    Older builds do not understand the ``hello`` message and will not answer;
+    the caller then knows an incompatible instance is still occupying the
+    single-instance name and can tell the user instead of silently waking it.
+    """
+    socket = QLocalSocket()
+    socket.connectToServer(name, QIODevice.OpenModeFlag.ReadWrite)
+    if not socket.waitForConnected(350):
+        return False, ""
+    payload = json.dumps({"action": "hello", "version": __version__}).encode("utf-8") + b"\n"
+    socket.write(payload)
+    socket.flush()
+    socket.waitForBytesWritten(400)
+    version = ""
+    if socket.waitForReadyRead(timeout_ms):
+        raw = bytes(socket.readAll()).decode("utf-8", "replace").strip()
+        try:
+            reply = json.loads(raw.splitlines()[0]) if raw else {}
+            if isinstance(reply, dict) and reply.get("action") == "hello":
+                version = str(reply.get("version") or "")
+        except (ValueError, UnicodeDecodeError):
+            logger.debug("Existing instance answered with malformed hello payload")
+    socket.disconnectFromServer()
+    return True, version
+
+
 class ApplicationController(QObject):
     """Wires the transparent overlay, show/hide hotkey, tray and settings."""
 
@@ -111,6 +139,7 @@ class ApplicationController(QObject):
         overlay.configChanged.connect(self._on_overlay_config_changed)
         overlay.settingsRequested.connect(self.open_settings)
         overlay.textModeRequested.connect(self.open_text_mode)
+        overlay.quitRequested.connect(self.quit)
         overlay.dismissed.connect(self._on_overlay_dismissed)
         listener.hotkeyPressed.connect(self.on_hotkey)
         app.aboutToQuit.connect(self.shutdown)
@@ -154,7 +183,7 @@ class ApplicationController(QObject):
     def _update_tray_tooltip(self) -> None:
         if self.tray is not None:
             self.tray.setToolTip(
-                f"TransOverlay · 透明屏幕翻译\n{self.config.hotkey} · 显示/隐藏悬浮窗"
+                f"TransOverlay {__version__} · 透明屏幕翻译\n{self.config.hotkey} · 显示/隐藏悬浮窗"
             )
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -289,8 +318,18 @@ class ApplicationController(QObject):
                     raw = bytes(socket.readAll()).decode("utf-8", "replace").strip()
                     if raw:
                         payload = json.loads(raw.splitlines()[0])
-                        if isinstance(payload, dict) and payload.get("action") == "show":
-                            self.open_screen_mode()
+                        if isinstance(payload, dict):
+                            action = payload.get("action")
+                            if action == "hello":
+                                reply = (
+                                    json.dumps({"action": "hello", "version": __version__})
+                                    + "\n"
+                                ).encode("utf-8")
+                                socket.write(reply)
+                                socket.flush()
+                                socket.waitForBytesWritten(300)
+                            elif action == "show":
+                                self.open_screen_mode()
             except Exception:
                 logger.warning("Ignoring malformed instance message", exc_info=True)
             finally:
@@ -382,8 +421,25 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
 
     name = instance_name()
-    if notify_existing_instance(name):
-        logger.info("Request forwarded to the running instance")
+    connected, existing_version = probe_existing_instance(name)
+    if connected:
+        if existing_version == __version__:
+            notify_existing_instance(name)
+            logger.info("Request forwarded to the running instance")
+            return 0
+        if existing_version:
+            detail = (
+                f"检测到 TransOverlay {existing_version} 正在运行，而本次启动的是 {__version__}。\n\n"
+                "请先从系统托盘（Windows 11 可能位于右下角 ^ 隐藏图标区）或任务管理器退出旧实例，"
+                "再启动新版本。"
+            )
+        else:
+            detail = (
+                "检测到已有旧版 TransOverlay 正在运行，但旧版不支持版本握手。\n\n"
+                f"为了使用 {__version__}，请先在任务管理器结束旧的 TransOverlay.exe，"
+                "从托盘退出也可以，然后再启动本版本。"
+            )
+        QMessageBox.information(None, f"TransOverlay {__version__}", detail)
         return 0
 
     store = ConfigStore()

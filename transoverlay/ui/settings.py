@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import languages
+from .. import __version__, languages
 from ..config import AppConfig, normalize_base_url
 from ..providers.base import TranslationError
 from ..providers.ollama import OllamaProvider, choose_auto_model
@@ -67,7 +67,7 @@ class SettingsDialog(QDialog):
         self._drag_offset = QPoint()
 
         self.setObjectName("settingsDialog")
-        self.setWindowTitle("TransOverlay 设置")
+        self.setWindowTitle(f"TransOverlay {__version__} 设置")
         self.setWindowIcon(app_icon())
         self.setWindowFlags(
             Qt.WindowType.Dialog
@@ -143,7 +143,7 @@ class SettingsDialog(QDialog):
         title = QLabel("设置", self.header)
         title.setObjectName("dialogTitle")
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        subtitle = QLabel("TransOverlay · 屏幕翻译偏好", self.header)
+        subtitle = QLabel(f"TransOverlay {__version__} · 屏幕翻译偏好", self.header)
         subtitle.setObjectName("dialogSubtitle")
         subtitle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         titles.addWidget(title)

@@ -47,6 +47,7 @@ class ScreenTranslator(QObject):
     statusChanged = Signal(str, str)  # text, kind: busy | ok | idle | error
     errorChanged = Signal(str)  # combined error message+hint, or "" when clear
     _ocr_done = Signal(int, object, float, str)  # token, blocks, elapsed_ms, error
+    _ocr_progress = Signal(int, str)  # token, stage text
 
     def __init__(
         self,
@@ -74,6 +75,7 @@ class ScreenTranslator(QObject):
         self._failed = False
 
         self._ocr_done.connect(self._on_ocr_done)
+        self._ocr_progress.connect(self._on_ocr_progress)
         service.meta.connect(self._on_service_meta)
         service.delta.connect(self._on_service_delta)
         service.succeeded.connect(self._on_service_succeeded)
@@ -131,6 +133,16 @@ class ScreenTranslator(QObject):
         self._failed = False
         self._service.cancel()
         self._set_busy(False)
+        changed = False
+        for block in self._blocks:
+            if block.status == "translating":
+                # Stop in-flight/partial work; completed blocks stay visible.
+                block.status = "pending"
+                block.translation = ""
+                block.error = ""
+                changed = True
+        if changed:
+            self._emit_blocks()
 
     def reset(self, message: str, kind: str = "idle") -> None:
         """Clear all rendered blocks and return to the idle prompt."""
@@ -147,7 +159,9 @@ class ScreenTranslator(QObject):
         error = ""
         blocks: list[OcrBlock] = []
         try:
-            lines = self._ocr_engine.recognize(image)
+            lines = self._ocr_engine.recognize(
+                image, progress=lambda text: self._ocr_progress.emit(token, text)
+            )
             blocks = group_lines_into_blocks(lines)
         except OcrError as exc:
             error = f"{exc.message} {exc.hint}".strip()
@@ -159,6 +173,10 @@ class ScreenTranslator(QObject):
             self._ocr_done.emit(token, blocks, elapsed_ms, error)
         except RuntimeError:
             pass  # object was destroyed while shutting down
+
+    def _on_ocr_progress(self, token: int, text: str) -> None:
+        if token == self._token and self._busy:
+            self._emit_status(text, "busy")
 
     def _on_ocr_done(self, token: int, blocks, elapsed_ms: float, error: str) -> None:
         if token != self._token or not self._busy:
