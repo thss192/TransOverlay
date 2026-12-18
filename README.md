@@ -73,7 +73,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m transoverlay
 ```
 
-启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.6.4-win64.zip](dist/TransOverlay-0.6.4-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.6.4/TransOverlay.exe)。
+启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.6.5-win64.zip](dist/TransOverlay-0.6.5-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.6.5/TransOverlay.exe)。
 
 RapidOCR 在第一次点击「翻译」时初始化（通常 1–3 秒），期间工具栏显示「正在识别窗口背面的屏幕文字…」。之后每轮 OCR 通常 1–5 秒，取决于画布大小和 CPU 速度；OCR 与网络请求都在后台线程，界面不冻结。只有点击按钮才产生一次新的识别/翻译。
 
@@ -248,6 +248,21 @@ OcrLine[]（每行文字 + 行矩形）
 - 另一个同页问题是**短编号标题被并入后一段**：`1.1. Dimensions of Composability`、`1.2.1. Plugin Systems` 这类短编号行后面紧跟正文时，旧条件只检查“新行是不是圆点/编号”；正文行不是，所以会并进标题，译文显示成“1.1.可组合性度量以描述动态组合的要求”。现在若上一行是编号标题且宽度小于下一行的 60%，新行会开新块；编号列表项正文通常与标题不同宽度，不受影响。
 
 150% 缩放复测（v0.6.4）：OCR 日志触发 `OCR line gap detected; retrying with alternate segmentation`，本页为 **38 行、11 个块**；标题 1.Introduction、1.1、1.2、1.2.1 各自独立，Temporal limitation 段落独立。38 行中含 `software engineering…`、`verifiable manner…` 等此前残留英文的行，且这些行的行槽都被块覆盖。离线/实时测试为 149/153 通过。
+
+### v0.6.5：补读只做一次仍会漏最后一行
+
+v0.6.4 截图中最后一段末尾的 `that appear, disappear, or change identity during execution.` 仍是英文。复现分析：
+
+- 同一图的整图单次识别（894×1109）只有 34 行，**同样漏掉 `that appear…`**；不同切分策略会漏不同的行。所以如果分条主路径漏的是这一行，v0.6.4 的第二遍“整图单次补读”也补不回来。
+- 再换第三种切分（tile height 300、overlap 80）在 894×1109 图上单独就能拿到完整 **38 行**，包含 `that appear…`。
+- 现在把“只在主路径外补读一次”改成**自适应补读链**，每一步后重新检查是否还有可疑空档，仍存在才继续：
+  1. 主路径（tall 画布：380/50 分条；短画布：单次整图）
+  2. 另一种基础切分（tall：单次整图；short：380/50 分条）
+  3. 300/80 的小 tile + 大重叠，挪动所有切条边界后再识别
+  每次结果都按位置合并（完整行优先于碎片；同置信度取含标点/圆点更完整者），**直到没有可疑空档或策略用完**。
+- 150% 图复测：OCR 44.6s，**38 行（含 `that appear…`）、11 个块**；894×1109 图：主路径已完整时不会多跑后两遍。补读只会在发现漏行时产生额外耗时。
+
+这里的 38 行对应这张第 3 页画布里的全部可见行；页码由纯数字过滤保留原样。
 
 ### 论文 / 整页密排文字
 

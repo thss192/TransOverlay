@@ -162,14 +162,16 @@ def _qimage_to_bgr(image: QImage):
     return np.ascontiguousarray(rgb[:, :, ::-1])
 
 
-def _tile_bands(height: int) -> list[tuple[int, int]]:
+def _tile_bands(
+    height: int, tile_height: int = TILE_HEIGHT, overlap: int = TILE_OVERLAP
+) -> list[tuple[int, int]]:
     """Overlapping horizontal bands for dense, tall screen crops."""
     bands: list[tuple[int, int]] = []
     y = 0
-    while y + TILE_HEIGHT < height:
-        bands.append((y, y + TILE_HEIGHT))
-        y += TILE_HEIGHT - TILE_OVERLAP
-    bands.append((max(0, height - TILE_HEIGHT), height))
+    while y + tile_height < height:
+        bands.append((y, y + tile_height))
+        y += tile_height - overlap
+    bands.append((max(0, height - tile_height), height))
     return bands
 
 
@@ -400,15 +402,26 @@ class RapidOcrEngine:
                 return _merge_ocr_entries(raw)
 
             kept = collect(bands, tiled)
-            if _has_suspicious_gap(kept, working.height()):
-                # OCR occasionally skips a dense line in the middle of a tight
-                # paragraph.  Re-read with the other segmentation strategy and
-                # merge by position; each pass can miss different lines.
+            # OCR occasionally skips a dense line in a tight paragraph, and
+            # different segmentation strategies miss *different* lines.  Keep
+            # retrying with alternate strategies while a suspicious gap
+            # remains: (1) the other basic segmentation, (2) a smaller tile
+            # with a larger overlap to move all tile boundaries.
+            if tiled:
+                alternatives = [
+                    ([(0, working.height())], False),
+                    (_tile_bands(working.height(), 300, 80), True),
+                ]
+            else:
+                alternatives = [
+                    (_tile_bands(working.height()), True),
+                    (_tile_bands(working.height(), 300, 80), True),
+                ]
+            for alternate_bands, alternate_cut_guard in alternatives:
+                if not _has_suspicious_gap(kept, working.height()):
+                    break
                 logger.info("OCR line gap detected; retrying with alternate segmentation")
-                if tiled:
-                    alternate = collect([(0, working.height())], False)
-                else:
-                    alternate = collect(_tile_bands(working.height()), True)
+                alternate = collect(alternate_bands, alternate_cut_guard)
                 kept = _merge_ocr_entries(kept + alternate)
         except OcrError:
             raise
