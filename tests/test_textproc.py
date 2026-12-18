@@ -1,18 +1,10 @@
 from __future__ import annotations
 
-from transoverlay.textproc import clean_captured_text, strip_reasoning_stream
+from transoverlay.textproc import strip_reasoning_stream
 
 
 def _run(chunks):
     return "".join(strip_reasoning_stream(chunks))
-
-
-def test_clean_captured_text():
-    assert clean_captured_text(None) == ""
-    assert clean_captured_text("  hello world\r\n") == "hello world"
-    assert clean_captured_text("\ufeff\u200b你好\x00\r\n") == "你好"
-    assert clean_captured_text("  first\n\n  second  ") == "first\n\n  second"
-    assert clean_captured_text(" \n\t ") == ""
 
 
 def test_plain_text_passes_through_unchanged():

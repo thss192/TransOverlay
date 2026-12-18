@@ -1,4 +1,4 @@
-"""Small text helpers shared by the capture flow and the translation service."""
+"""Small text helpers used by the translation service."""
 
 from __future__ import annotations
 
@@ -6,15 +6,6 @@ from collections.abc import Iterable, Iterator
 
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
-
-
-def clean_captured_text(text: str | None) -> str:
-    """Normalise text that was copied from another application."""
-    if not text:
-        return ""
-    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
-    text = text.strip().strip("\ufeff\u200b").strip()
-    return text
 
 
 def strip_reasoning_stream(chunks: Iterable[str]) -> Iterator[str]:

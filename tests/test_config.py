@@ -6,6 +6,11 @@ import pytest
 
 from transoverlay.config import (
     DEFAULT_BASE_URL,
+    DEFAULT_RESULT_OPACITY,
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
+    MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
     AppConfig,
     ConfigStore,
     config_from_dict,
@@ -42,8 +47,11 @@ def test_default_config():
     assert cfg.model == ""
     assert cfg.target_language == "auto"
     assert cfg.hotkey == "Alt+Shift+T"
-    assert cfg.restore_clipboard is True
     assert cfg.max_source_chars == 3000
+    assert cfg.result_opacity == DEFAULT_RESULT_OPACITY == 100
+    assert cfg.window_x is None and cfg.window_y is None
+    assert cfg.window_width == DEFAULT_WINDOW_WIDTH == 620
+    assert cfg.window_height == DEFAULT_WINDOW_HEIGHT == 380
 
 
 def test_config_from_dict_sanitises_bad_fields():
@@ -53,8 +61,13 @@ def test_config_from_dict_sanitises_bad_fields():
             "model": "  qwen2.5:7b  ",
             "target_language": "klingon",
             "hotkey": "T",
-            "restore_clipboard": "yes",
+            "restore_clipboard": False,  # field from the old selection-capture version: ignored
             "max_source_chars": 999999999,
+            "result_opacity": "not an int",
+            "window_x": "abc",
+            "window_y": True,
+            "window_width": -50,
+            "window_height": 999999,
             "unknown": 1,
         }
     )
@@ -62,26 +75,42 @@ def test_config_from_dict_sanitises_bad_fields():
     assert cfg.model == "qwen2.5:7b"
     assert cfg.target_language == "auto"
     assert cfg.hotkey == "Alt+Shift+T"
-    assert cfg.restore_clipboard is True
     assert cfg.max_source_chars == 12000
+    assert cfg.result_opacity == DEFAULT_RESULT_OPACITY
+    assert cfg.window_x is None and cfg.window_y is None
+    assert cfg.window_width == MIN_WINDOW_WIDTH
+    assert cfg.window_height == 1600
+    assert not hasattr(cfg, "restore_clipboard")
 
 
-def test_config_from_dict_normalises_hotkey_and_accepts_valid_values():
+def test_config_from_dict_normalises_valid_values():
     cfg = config_from_dict(
         {
             "base_url": "http://127.0.0.1:11434/api/",
             "model": "",
             "target_language": "ja",
             "hotkey": "shift+ctrl+alt+k",
-            "restore_clipboard": False,
             "max_source_chars": 10,
+            "result_opacity": 95,
+            "window_x": -120,
+            "window_y": 24,
+            "window_width": 700,
+            "window_height": 420,
         }
     )
     assert cfg.base_url == "http://127.0.0.1:11434"
     assert cfg.target_language == "ja"
     assert cfg.hotkey == "Ctrl+Alt+Shift+K"
-    assert cfg.restore_clipboard is False
     assert cfg.max_source_chars == 200
+    assert cfg.result_opacity == 95
+    assert (cfg.window_x, cfg.window_y) == (-120, 24)
+    assert (cfg.window_width, cfg.window_height) == (700, 420)
+
+
+def test_result_opacity_clamped_to_0_100():
+    assert config_from_dict({"result_opacity": -5}).result_opacity == 0
+    assert config_from_dict({"result_opacity": 400}).result_opacity == 100
+    assert config_from_dict({"window_height": 10}).window_height == MIN_WINDOW_HEIGHT
 
 
 def test_config_from_dict_non_dict_returns_defaults():
@@ -98,14 +127,21 @@ def test_store_roundtrip(tmp_path):
         model="qwen2.5:7b",
         target_language="en",
         hotkey="Ctrl+Alt+K",
-        restore_clipboard=False,
         max_source_chars=2500,
+        result_opacity=60,
+        window_x=-100,
+        window_y=30,
+        window_width=700,
+        window_height=420,
     )
     store.save(cfg)
     assert store.load() == cfg
     assert path.read_text(encoding="utf-8").endswith("\n")
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["model"] == "qwen2.5:7b"
+    assert data["result_opacity"] == 60
+    assert data["window_x"] == -100
+    assert "restore_clipboard" not in data
     assert not path.with_name(path.name + ".tmp").exists()
 
 

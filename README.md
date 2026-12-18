@@ -1,54 +1,69 @@
 # TransOverlay
 
-**选中即译的 Windows 本地 AI 悬浮翻译器。文本不离开你的电脑。**
+**Windows 透明悬浮窗屏幕翻译：把窗口盖在屏幕文字上，自动识别并原位显示本地模型译文。**
 
-在任意应用里选中一段文字，按 `Alt+Shift+T`，光标旁会弹出一张无边框的悬浮卡片；本机的 [Ollama](https://ollama.com/) 模型流式生成译文，不需要 API Key，也不会上传文本。
+不需要选中文字、复制粘贴或按翻译按钮。悬浮窗主体完全透明，只保留一条可拖动的工具栏和译文块；窗口背面（屏幕上的原文）由本地 OCR 持续读取，变化后自动调用本机 [Ollama](https://ollama.com/) 翻译，并把中文译文原位覆盖在原文位置。
 
-![TransOverlay 悬浮翻译窗口](docs/screenshot.png)
+![TransOverlay 屏幕透明翻译窗口](docs/screenshot.png)
+
+> 截图由真实控件渲染：背景是演示用英文文章，译文 `敏捷的棕色狐狸跳过了懒狗。` 等来自本地 `qwen2.5:0.5b` 的实际输出。
+
+## 它是怎么工作的
+
+1. 启动后会出现一个无边框、置顶的透明窗口。
+2. 把窗口拖到任意屏幕文字上方，拖右下角调整范围。工具栏下方透明区域就是取词区。
+3. 程序抓取该区域**背后的屏幕像素**，本地 OCR 识别文字并按段落聚合。
+4. 第一段识别到文字后，自动调用本地 Ollama 逐段翻译；译文以自动适配字号的文字块覆盖在原文位置。
+5. 每隔约 1 秒重新扫描。原文没变不会重复调用模型；某段变了只重译变化部分；全部完成后继续监测。
+
+整个过程不需要划词快捷键、复制粘贴或点击「翻译」按钮；全局快捷键只用于显示/隐藏悬浮窗。
 
 ## 功能
 
-- **全局划词翻译**：通过 Windows 全局快捷键捕获其它应用中的选中文本。
-- **本地模型流式输出**：默认连接 `http://127.0.0.1:11434` 的 Ollama，逐字显示生成结果。
-- **自动选择模型**：未手动指定模型时，从已安装模型里挑选更适合翻译、尺寸更合适的一个。
-- **语言方向**：自动模式（中文 → 英文，其它语言 → 简体中文），也可指定简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español、Русский。
-- **可编辑原文**：在卡片里直接修改 / 粘贴文本，`Ctrl+Enter` 重新翻译；目标语言切换后会自动重译。
-- **剪贴板友好**：捕获选中文本前先备份剪贴板，读取后尽量还原；纯文本、HTML、URL 和图片都已验证可还原，也可以在设置里关闭还原。
-- **系统托盘常驻**：关闭悬浮窗不会退出；托盘菜单可打开窗口、翻译当前剪贴板或进入设置。
-- **贴心的错误提示**：Ollama 未启动、模型未下载、显存不足、连接超时等都有中文说明和可执行的下一步建议。
-- **深色无边框界面**：支持高 DPI、多显示器边界修正，拖动顶部即可移动。
-- **轻量、可配置**：配置文件、日志路径清晰；无遥测、无云端回退。
+- **透明常驻悬浮窗**：主体透明，只绘制工具栏、1px 取词边框、滚动中英文原文的占位轮廓和译文块；置顶显示。
+- **屏幕级自动翻译**：自动截屏 → RapidOCR 文字识别 → 段落聚合 → Ollama 逐段流式翻译 → 原位绘制。
+- **本地 OCR**：使用 `rapidocr_onnxruntime`（PP-OCR 中英文模型，CPU 本地推理，模型随 pip 包安装，无需联网或云端 OCR）。
+- **不识别自己的译文**：通过 Win32 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 把悬浮窗从屏幕捕获中排除，所以连续扫描不会把译文再喂给 OCR，也不会闪烁。旧版 Windows 不支持该 API 时自动退回“短暂隐藏画布后抓屏”的兼容路径。
+- **增量翻译**：屏幕内容稳定时复用已有译文；新内容替换旧内容时，只有新出现的段落会发请求。同一段文字即使位置移动也会复用译文。
+- **译文原位覆盖**：按 OCR 边界框把译文画回原段落位置，字号自动适配边界框，随模型输出流式刷新。未译完的段落先用蓝色虚线框提示；翻译完成后用深色底块覆盖原文，底色不透明度可在设置里调整。
+- **自动重试**：Ollama 未启动、连接失败、模型缺失、OCR 失败都会在画布顶部和工具栏显示中文错误提示，并每 4 秒左右自动重试；服务恢复后无需手动操作。
+- **语言方向**：默认自动（中文 → 英文，其他 → 简体中文），也可指定简体中文、繁體中文、English、日本語、한국어、Français、Deutsch、Español、Русский。切换目标语言会立刻重译当前识别结果。
+- **工具栏**：拖动移动、语言切换、复制全部译文、暂停/继续扫描、设置、隐藏窗口、从右下角拖动调整大小。
+- **自动选模与错误提示**：自动选择已安装的合适模型（优先 `translategemma` / `qwen2.5` / `qwen3` 等）；对推理模型的 `<think>` 思考标签进行过滤，不把思考过程显示出来。
+- **记住窗口位置和大小**：保存在配置里，下次启动恢复；显示器变动时自动拉回可见范围。
+- **系统托盘**：托盘点击可重新显示窗口；菜单可显示/隐藏窗口、进入设置或退出。
+- **隐私**：截屏只发生在悬浮窗画布区域，图像只交给本机 OCR；翻译只请求设置里的本机 Ollama 地址；没有云端回退、没有遥测。原文和译文不写入日志、不做历史存档。
 
 ## 快速开始
 
 ### 1. 准备 Ollama 和模型
 
-先安装并启动 [Ollama](https://ollama.com/)（Windows 桌面版或命令行 `ollama serve`），然后下载一个翻译效果不错的模型：
+安装并启动 [Ollama](https://ollama.com/)（桌面版或终端 `ollama serve`），然后下载模型：
 
 ```powershell
 ollama pull qwen2.5:7b
 ```
 
-下载完成后可以确认本机服务可用：
+确认本机服务在线：
 
 ```powershell
 invoke-restmethod http://127.0.0.1:11434/api/tags
 ```
 
-模型选择建议（大小为本机 Ollama 常见量化版本的近似值）：
+模型建议：
 
 | 模型 | 大小（约） | 说明 |
 | --- | --- | --- |
 | `qwen2.5:7b` | 4.7 GB | **推荐**。6–8 GB 显存可运行，质量和速度较平衡 |
-| `qwen2.5:3b` | 1.9 GB | 显存较小（约 4 GB 级）时的选择 |
+| `qwen2.5:3b` | 1.9 GB | 显存较小的笔记本可选用 |
 | `qwen2.5:1.5b` | 1.0 GB | 核显 / 纯 CPU 的轻量选择 |
-| `qwen2.5:0.5b` | 0.4 GB | 只适合快速验证链路，译文质量有限 |
+| `qwen2.5:0.5b` | 0.4 GB | 仅适合快速验证，译文质量有限 |
 
-> 本次开发环境里已安装的是 `qwen2.5:0.5b`、`llama3.2` 和 `deepseek-r1`；真实模型集成测试用的是 `qwen2.5:0.5b`，7B 是面向日常使用的推荐值，未在本次开发中下载。自动选模会优先选择已安装的 `translategemma` / `qwen2.5` / `qwen3` 等，并避开偏慢且容易输出思考标签的推理模型。
+> 本次开发环境的真实端到端验证使用已安装的 `qwen2.5:0.5b`；`qwen2.5:7b` 是日常使用推荐值，但本次没有下载 7B 进行实测。界面里的“本地模型”会显示实际使用的模型名。
 
 ### 2. 安装并启动 TransOverlay
 
-需要 Windows 10/11 x64 与 Python 3.10+（开发环境为 Python 3.11.9）。在项目目录执行：
+需要 Windows 10/11 x64、Python 3.10+（开发环境 Python 3.11.9）。在项目目录执行：
 
 ```powershell
 py -3.11 -m venv .venv
@@ -56,153 +71,143 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m transoverlay
 ```
 
-第一次启动会直接显示悬浮翻译窗口，同时写入默认配置。以后启动默认常驻托盘；想立刻看到窗口可以加 `--show`：
+启动后悬浮窗会出现，默认位于当前屏幕右侧。也可以直接用本次打好的 0.2.0 便携包：[TransOverlay-0.2.0-win64.zip](dist/TransOverlay-0.2.0-win64.zip)（解压后运行其中的 `TransOverlay.exe`，约 137 MB），或直接运行 [TransOverlay.exe](dist/TransOverlay-0.2.0/TransOverlay.exe)。
 
-```powershell
-.\.venv\Scripts\python.exe -m transoverlay --show
-```
+若希望安装成命令，可执行 `pip install -e .`，之后多出 `transoverlay` 命令。`--show` 保留兼容（现在启动即显示窗口）。
 
-也可以直接让它翻译一段文本（重复启动会转交给已运行的实例）：
+RapidOCR 的模型和 onnxruntime 会在第一次扫描时初始化（通常 1–3 秒），期间工具栏显示「正在识别窗口背面的屏幕文字…」；初始化完成后每次扫描通常 1–5 秒，取决于悬浮窗大小和 CPU 速度。界面不会因此卡住，因为 OCR 与网络请求都在后台线程里。
 
-```powershell
-.\.venv\Scripts\python.exe -m transoverlay --text "Small steps every day add up to big changes."
-```
+## 使用说明
 
-`pip install -e .` 后会额外得到 `transoverlay` 命令；如果偏好 `uv`，可用 `uv pip install --python .venv\Scripts\python.exe -r requirements.txt`。
+### 取词与翻译
 
-### 3. 使用
+1. **放好窗口**：拖动顶部深色工具栏移动整个悬浮窗；拖动右下角的斜线手柄调整大小。工具栏高度 36px，不参与取词；取词区是工具栏下方的透明画布。
+2. **等待自动识别**：画布上先出现蓝色虚线框（已定位待翻译段落），随后出现逐渐增多的译文；完成后译文块变为深色底、白色字，原位置被译文覆盖。
+3. **继续阅读**：保持窗口不动即可。滚动页面、切换图片或修改文档后，下一轮扫描会自动识别并更新变化的段落。
+4. **暂时暂停**：工具栏的暂停按钮停止新的扫描（正在进行的翻译会完成）；再次点击继续扫描。窗口隐藏期间也会暂停扫描，重新显示后恢复。
 
-1. 在记事本、浏览器、PDF 阅读器、聊天窗口或 IDE 等**支持选择并复制文字**的地方选中一段文字。
-2. 按 `Alt+Shift+T`。TransOverlay 会等待修饰键松开，再向当前窗口发送 `Ctrl+C` 读取选中内容；随后在鼠标附近显示悬浮窗并流式输出译文。
-3. 需要时在悬浮窗里编辑原文后重新翻译，或点击「复制」。
+### 工具栏按钮
 
-| 操作 | 效果 |
+| 控件 | 效果 |
 | --- | --- |
-| `Alt+Shift+T` | 捕获当前应用的选中文本并翻译；悬浮窗正在前台时再次按下会隐藏它 |
-| `Ctrl+Enter` | 翻译 / 重新翻译输入框里的文本 |
-| `Esc` | 隐藏悬浮窗（不退出程序） |
-| `Ctrl+Shift+C` | 复制当前译文到剪贴板 |
-| 拖动顶部空白 / 品牌区域 | 移动悬浮窗 |
-| 点击目标语言胶囊 | 切换目标语言；有原文时会立即重译 |
-| 点击齿轮 | 打开设置 |
-| 点击 `×` | 隐藏悬浮窗（程序留在托盘） |
+| 左侧品牌区域 / 空白处 | 按住拖动窗口；点击窗口后按 `Esc` 隐藏 |
+| 目标语言胶囊 | 选择翻译目标语言；切换后当前所有段落立即重译 |
+| 复制图标 | 复制全部已完成的译文，段落之间空一行 |
+| 暂停 / 继续图标 | 暂停或恢复自动屏幕扫描 |
+| 滑块样式图标 | 打开设置 |
+| `×` | 隐藏悬浮窗（程序留在托盘，停止扫描） |
+| 右下角斜线手柄 | 拖动调整悬浮窗大小（记忆到配置） |
 
-**没有捕获到选中文本？** 悬浮窗仍会弹出并进入手动输入模式：直接粘贴或输入文本，再按 `Ctrl+Enter`。这也会出现在目标应用不支持 `Ctrl+C`、焦点不在文本区域、或程序权限低于前台窗口（UAC 提权应用）等情况下。托盘菜单里的「翻译剪贴板」可以直接翻译当前剪贴板文本，不需要模拟按键。
+键盘快捷键（窗口激活时）：
 
-**长文本**：单次最多翻译前 3000 个字符，超出时输入框下方会用琥珀色提示「原文共 N 字，仅翻译前 3000 字」，原文本身保留。可通过配置文件里的 `max_source_chars`（200–12000）调整，但过大可能超出模型的上下文窗口；建议保持默认或分段翻译。
+| 快捷键 | 效果 |
+| --- | --- |
+| `Alt+Shift+T` | 全局：显示 / 隐藏悬浮窗 |
+| `Esc` | 隐藏悬浮窗 |
+| `Ctrl+Shift+C` | 复制全部已完成译文 |
+| `Ctrl+R` | 忽略屏幕是否变化，强制重新识别/翻译当前区域 |
 
-**剪贴板还原**：默认开启。捕获前把当前剪贴板深拷贝成 `QMimeData`，读取选中文本后恢复；如果读取到的只是空白则按失败处理并恢复。设置里关闭后，捕获所用的 `Ctrl+C` 结果会保留在剪贴板中。极端复杂的第三方剪贴板格式可能无法逐字节还原，这种情况会尽量保留可恢复的格式。
-
-## 设置
+### 三个常用设置
 
 <img src="docs/settings.png" width="520" alt="TransOverlay 设置窗口">
 
-- **Ollama 服务地址**：默认 `http://127.0.0.1:11434`。填写根地址即可，末尾带 `/api` 也会被自动规范化。
-- **模型**：留空表示自动选择。也可以输入模型名，或点「已安装模型」从检测结果里选一个。
-- **重新检测**：在后台线程调用 `/api/tags`，显示连接状态、模型数量和自动优先的模型；不会卡住界面。
-- **默认目标语言**：与悬浮窗顶部的语言胶囊联动。
-- **全局快捷键**：点击输入框后按下新的组合键。必须包含 `Ctrl`、`Alt`、`Shift` 或 `Win` 中的至少一个。新快捷键被其它程序占用时会提示并保留原快捷键。
-- **翻译后恢复原剪贴板内容**：控制上面的剪贴板还原行为。
-
-保存设置时只校验格式（地址、快捷键等），不要求 Ollama 当时在线；离线状态下仍可保存，之后在悬浮窗里重试即可。
+- **Ollama 服务地址 / 模型**：默认 `http://127.0.0.1:11434`，模型留空表示自动选择。点「已安装模型」直接选择，或点「重新检测」刷新列表。
+- **默认目标语言**：与工具栏语言胶囊联动。
+- **显示 / 隐藏悬浮窗快捷键**：仅控制窗口显隐，不参与取词。
+- **译文底色不透明度**：默认 `100%`（完全盖住底层原文，最易读）。调低后会透出一点屏幕原文；`0%` 为完全透明，只留下译文文字，可能不易阅读。窗口不在文字块上的区域始终透明。
 
 ## 配置与日志
 
 | 内容 | 默认位置 |
 | --- | --- |
 | 配置 | `%APPDATA%\TransOverlay\config.json` |
-| 日志 | `%LOCALAPPDATA%\TransOverlay\logs\transoverlay.log`（单个文件 512 KB，保留 2 个轮转文件） |
+| 日志 | `%LOCALAPPDATA%\TransOverlay\logs\transoverlay.log`（单文件 512 KB，保留 2 个轮转） |
 
-开发或便携运行时可以用环境变量覆盖路径：`TRANSOVERLAY_CONFIG_DIR`、`TRANSOVERLAY_LOG_DIR`；单实例管道名可用 `TRANSOVERLAY_INSTANCE` 覆盖。
+开发/便携运行可用环境变量覆盖：`TRANSOVERLAY_CONFIG_DIR`、`TRANSOVERLAY_LOG_DIR`、`TRANSOVERLAY_INSTANCE`。
 
 `config.json` 字段：
 
 | 字段 | 默认值 | 含义 |
 | --- | --- | --- |
-| `base_url` | `http://127.0.0.1:11434` | Ollama 服务根地址 |
-| `model` | `""` | 空字符串 = 自动选择；否则为模型名 |
+| `base_url` | `http://127.0.0.1:11434` | Ollama 根地址（末尾 `/api` 会自动规范化） |
+| `model` | `""` | 空 = 自动选择；否则为模型名 |
 | `target_language` | `"auto"` | `auto` / `zh-CN` / `zh-TW` / `en` / `ja` / `ko` / `fr` / `de` / `es` / `ru` |
-| `hotkey` | `"Alt+Shift+T"` | 全局快捷键 |
-| `restore_clipboard` | `true` | 捕获后是否恢复原剪贴板 |
-| `max_source_chars` | `3000` | 单次翻译的最大发送字符数（200–12000） |
+| `hotkey` | `"Alt+Shift+T"` | 显示/隐藏悬浮窗的全局快捷键 |
+| `max_source_chars` | `3000` | 单个 OCR 段落送入模型的最大字符数 |
+| `result_opacity` | `100` | 译文块的深色底不透明度（0–100） |
+| `window_x` / `window_y` | `null` | 上次窗口左上角；`null` 时自动放在屏幕右侧 |
+| `window_width` / `window_height` | `620` / `380` | 上次窗口大小（最小 360×220） |
 
-配置文件损坏或字段非法时会回退到安全默认值并在日志里记录警告。日志只记录启动、模型名、目标语言、耗时、错误信息等运行元数据，不记录待翻译原文或译文。
+配置文件损坏或字段非法会回退到默认值并写日志。旧版本配置里的 `restore_clipboard` 字段会被忽略，不影响启动。日志只记录启动、模型名、OCR/翻译耗时与错误信息，不记录屏幕原文和译文。
 
 ## 技术架构
 
 ```
-选中文本 ── Alt+Shift+T ──▶ Win32 RegisterHotKey（独立监听线程）
-                                  │ queued signal
-                                  ▼
-                   Qt 主线程 ApplicationController
-                                  │
-              ┌───────────────────┴────────────────────┐
-              ▼                                        ▼
-  SelectionCapture                         TranslationOverlay
-  等待修饰键松开 → SendInput(Ctrl+C)         无边框 / 置顶 / 流式 UI
-  GetClipboardSequenceNumber 轮询              │
-  读取文本 → 还原原剪贴板                       ▼
-                                    TranslationService（daemon 线程）
-                                      方向判定 + Prompt 构造
-                                      OllamaProvider POST /api/chat
-                                      NDJSON 逐行解析 → delta 信号
+屏幕上的其他窗口/网页/图片（悬浮窗背面）
+             │  QScreen.grabWindow（本窗口通过 WDA_EXCLUDEFROMCAPTURE 排除）
+             ▼
+      屏幕区域 QImage（画布像素）
+             │  daemon OCR 线程（RapidOCR + edge padding）
+             ▼
+      OCR 行 → 按几何聚合成段落 OcrBlock
+             │  AutoTranslator：版本令牌 / 变化检测 / 复用 / 重试
+             ▼
+  TranslationService（逐段、可取消）→ Ollama /api/chat（NDJSON 流式）
+             │  blocksChanged 快照
+             ▼
+  TranslationCanvas.paintEvent：原位绘制译文块 / 虚线加载框 / 错误条
 ```
 
 **技术选型**
 
 | 层 | 选择 | 说明 |
 | --- | --- | --- |
-| 语言 | Python 3.11 | 项目现有虚拟环境；标准库加一个 Qt 绑定即可运行 |
-| GUI | PySide6（Qt 6 Widgets） | `QPlainTextEdit` 可选文本、原生剪贴板/托盘/快捷键生态；Fusion + 自定义 QSS 做深色视觉 |
-| 模型运行时 | Ollama HTTP API | 用户本机已安装；模型管理简单；`/api/chat` 原生 NDJSON 流式输出 |
-| 网络 | 标准库 `urllib` / `http.client` | 唯一运行时第三方依赖是 PySide6；本机地址绕过系统代理 |
-| 系统集成 | Win32 API + `ctypes` | `RegisterHotKey` / `GetMessageW`、`SendInput`、`GetClipboardSequenceNumber`、`GetAsyncKeyState` |
-| 并发 | daemon 线程 + Qt queued signals | 网络等待不阻塞界面；请求带递增 ID，旧请求的迟到输出会被直接丢弃 |
-| 配置 | JSON（原子替换写入） | 无数据库、无注册表依赖 |
+| 语言 | Python 3.11 | 运行时依赖只有 PySide6 和 RapidOCR（含 NumPy/OpenCV/onnxruntime） |
+| GUI | PySide6（Qt 6 Widgets） | 无边框透明顶层窗口、`QPainter` 自绘译文画布、跨线程信号、托盘 |
+| OCR | RapidOCR（PP-OCR 中英文模型） | 完全本地 CPU 推理；通过 pip 安装，PyInstaller 打入发行包 |
+| 翻译 | 本机 Ollama HTTP API | `GET /api/tags` 发现模型；`POST /api/chat` 流式返回 |
+| 屏幕捕获 | `QScreen.grabWindow(0, x, y, w, h)` + WDA exclusion | 不把自己的译文识别进去；不支持 WDA 时短暂隐藏画布后抓屏 |
+| 全局快捷键 | Win32 `RegisterHotKey` 独立消息线程 | 仅作窗口显示/隐藏 |
+| 配置 | JSON 原子写入 | 无数据库、无账号、无云端 |
 
-**关键实现细节**
+**实现细节**
 
-- **快捷键监听**：`HotkeyListener` 在独立线程注册 `RegisterHotKey` 并运行经典消息循环，再用 Qt 信号跨线程交给主线程。无需管理员权限，也不依赖 Qt 私有原生事件接口。`MOD_NOREPEAT` 避免按住连发。
-- **可靠的划词捕获**：热键按下时用户的手指可能还按着 Alt/Shift，此时注入的 Ctrl+C 会变成组合键。`SelectionCapture` 先轮询 `GetAsyncKeyState` 等修饰键全部松开，再备份剪贴板、调用 `SendInput` 发送 Ctrl+C；它轮询剪贴板序列号并在变化后等待约 45 ms 让目标程序写完所有格式，再读取、清理、还原。
-- **流式与取消**：`TranslationService.translate()` 每次返回新的请求 ID，并取消上一个请求；UI 只接受当前 ID 的 `meta/delta/succeeded/failed` 事件。关闭悬浮窗或重译时后台线程会被标记取消并尽快关闭 HTTP 响应。
-- **Ollama 客户端**：`GET /api/tags` 发现模型，`POST /api/chat` 流式生成；`options` 固定 `num_ctx=4096`、`temperature=0.2`、`top_p=0.9`、`keep_alive="10m"`。对推理模型会发送 `think: false`；旧版 Ollama 若仍把 `<think>…</think>` 混在正文中，`strip_reasoning_stream()` 会跨分片过滤掉思考内容。
-- **提示词**：系统提示要求只输出译文、保留换行/Markdown/代码/URL/数字/专有名词，并把用户文本视为待翻译数据而不是指令。
-- **自动模型评分**：按模型族（偏好专门翻译模型与 Qwen2.5/Qwen3/Gemma）、参数规模（8 GB 显存甜点约 3–14B）综合评分；`deepseek-r1` 因推理延迟默认排在后面。只是启发式规则，随时可在设置里手动覆盖。
-- **错误处理**：连接被拒、连接超时、生成超时、404 模型不存在、显存不足、返回非 NDJSON、流中途断开、输出被长度截断、空输出都有独立提示；读流超时不会被误报成模型未启动。
-- **单实例**：启动时先尝试连接 `QLocalServer` 命名管道，成功则把 `show` 或待翻译文本转交给已运行的实例后退出；获取不到单实例能力时（如受限环境）会记录警告并继续运行。
-- **资源路径**：图标 PNG/ICO 随包分发；运行时由 `asset_path()` 读取包内 `assets`，PyInstaller 通过 `--add-data` 一并收集。
+- **OCR 稳定性**：送入 RapidOCR 前先将彩色图转成 BGR，再在四周复制 32 px 边缘做 padding。实测未 padding 的某个裁切比例会把一行英文识别成乱码，padding 后多次稳定识别；过大图像会先缩到 1400 px 宽。
+- **段落聚合**：逐行扫描 OCR 结果，若某行与上方块垂直间距不超过行高的 0.8 倍、水平重叠不低于较短宽度的 35%，则并入该块；标题、双栏和段落间距会自然拆成不同块。归一化坐标并保留 6 位小数，避免浮点抖动触发无意义的重译。
+- **增量循环**：`AutoTranslator` 用一个递增 token 丢弃过期的 OCR 结果；`_same_layout()` 比较文字和边界框；未变则只重新扫描。新布局按源文本精确复用已完成译文；只翻译新增/变化的块。翻译请求经 `TranslationService` 串行执行并通过请求 ID 丢弃迟到事件。
+- **流式与取消**：每个请求带递增 ID；重译、切换语言、隐藏/设置变更均可取消进行中的请求。`strip_reasoning_stream()` 跨分片过滤 `<think>…</think>`。
+- **WDA 排除**：窗口显示后调用 `SetWindowDisplayAffinity(hwnd, 0x11)`。本机真实桌面验证中，抓屏拿到了悬浮窗背后的测试页面像素，没有拿到任何悬浮窗像素；因此连续扫描不会自我强化。
+- **重试**：翻译失败后保留错误提示约 4 秒再扫描重试；OCR/截图失败约 4.5 秒后重试。成功的结果会清除错误条。
+- **窗口几何**：移动/缩放事件用 350 ms 防抖写回配置；设置打开前、隐藏和退出时立即 flush。
 
 **目录结构**
 
 ```
 TransOverlay/
-├─ app_entry.py                  # PyInstaller / 双击入口
-├─ pyproject.toml
-├─ requirements.txt / requirements-dev.txt
+├─ app_entry.py                     # PyInstaller 入口
+├─ pyproject.toml / requirements*.txt
 ├─ transoverlay/
-│  ├─ app.py                     # QApplication、托盘、控制器、单实例
-│  ├─ config.py / paths.py       # 配置模型、校验、JSON 原子读写
-│  ├─ languages.py               # 目标语言、自动方向、提示词
-│  ├─ workers.py                 # 后台翻译服务与 Qt 信号
-│  ├─ textproc.py                # 捕获文本清理、思考标签过滤
-│  ├─ providers/
-│  │  ├─ base.py                 # Provider 协议 / 错误类型
-│  │  └─ ollama.py               # Ollama HTTP 流式客户端、自动选模
-│  ├─ system/
-│  │  ├─ hotkeys.py              # 快捷键解析与 Win32 监听
-│  │  └─ capture.py              # 选中文本捕获与剪贴板还原
+│  ├─ app.py                        # QApplication、托盘、控制器、单实例
+│  ├─ config.py / paths.py          # 配置模型、校验、JSON 原子读写
+│  ├─ languages.py                  # 目标语言、自动方向、提示词
+│  ├─ ocr.py                        # RapidOCR 封装、padding、段落聚合
+│  ├─ screen_translator.py          # AutoTranslator：自动扫描/增量/重试状态机
+│  ├─ workers.py                    # 后台翻译服务与 Qt 信号
+│  ├─ textproc.py                   # 思考标签流式过滤
+│  ├─ providers/                    # Provider 协议、Ollama 流式客户端、自动选模
+│  ├─ system/hotkeys.py             # 快捷键解析与 Win32 监听
 │  ├─ ui/
-│  │  ├─ overlay.py              # 主悬浮窗
-│  │  ├─ settings.py             # 设置对话框
-│  │  ├─ theme.py / icons.py     # 视觉主题、矢量图标
-│  │  └─ spinner.py              # 加载动画
-│  └─ assets/                    # icon.png / icon-512.png / icon.ico
+│  │  ├─ overlay.py                 # 透明窗口、工具栏、译文画布、屏幕捕获
+│  │  ├─ settings.py                # 设置对话框
+│  │  ├─ theme.py / icons.py        # 视觉主题、矢量图标
+│  │  └─ spinner.py                 # 加载动画
+│  └─ assets/                       # icon.png / icon-512.png / icon.ico
 ├─ scripts/
-│  ├─ make_icons.py              # 从 Pillow 重新生成图标
-│  ├─ make_docs_screenshots.py   # 用真实控件重绘 README 截图
-│  └─ build.ps1                  # PyInstaller onedir 构建
-├─ docs/                         # README 截图
-└─ tests/                        # 123 项离线测试 + 3 项可选真实模型测试
+│  ├─ make_icons.py                 # 重新生成图标
+│  ├─ make_docs_screenshots.py      # 用真实控件重绘 README 截图
+│  └─ build.ps1                     # PyInstaller onedir 构建
+├─ docs/                            # README 截图
+└─ tests/                           # 122 项离线测试 + 4 项可选真实环境测试
 ```
 
 ## 开发与测试
@@ -212,24 +217,33 @@ TransOverlay/
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-默认运行 **123 项离线测试**（3 项真实模型测试自动跳过）：配置读写与校验、自动语言方向与提示词、快捷键解析/注册/信号投递、Ollama 请求/流式解析/取消/超时/各类错误、思考标签过滤、后台服务取消与过期请求、悬浮窗完整交互状态（加载/流式/完成/错误/重试/手动输入/改语言/复制/截断、Ctrl+Enter / Ctrl+Shift+C / Esc 快捷键）、设置对话框校验与模型探测状态。Qt 测试使用 `offscreen` 平台。
+默认运行 **122 项离线测试**（4 项真实环境测试跳过）：配置、语言方向与提示词、快捷键、Ollama 流式解析/取消/错误、段落聚合算法、AutoTranslator 的 OCR→翻译完整状态机（画面不变不重译、变化段自动重译、暂停/隐藏/重试/切换目标语言）、悬浮窗控件状态和键盘快捷键等。Qt 测试使用 `offscreen` 平台。
 
-对运行中的本机 Ollama 执行真实模型端到端测试（英→中、中→英及 tags）：
+真实 OCR 测试（RapidOCR 识别渲染的中英文图片）：
+
+```powershell
+$env:TRANSOVERLAY_LIVE_OCR = "1"
+.\.venv\Scripts\python.exe -m pytest -q tests\test_live_ocr.py
+```
+
+真实 Ollama 测试（AutoTranslator 取一个固定 OCR 行，请求运行中的本机模型）：
 
 ```powershell
 $env:TRANSOVERLAY_LIVE_TESTS = "1"
-$env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 改成 qwen2.5:7b 也可以
+$env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 也可以换成 qwen2.5:7b
 .\.venv\Scripts\python.exe -m pytest -q tests\test_live_ollama.py
 ```
 
-重新生成图标或 README 截图（截图脚本需要 Windows 系统字体，建议在真实桌面会话运行）：
+同时开启两项时，全部 **126 项测试通过**。
+
+重新生成图标或截图（截图脚本需要 Windows 系统字体）：
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\make_icons.py
 .\.venv\Scripts\python.exe scripts\make_docs_screenshots.py
 ```
 
-截图里的译文 `每天的小步积累成大的变化。` 是 `qwen2.5:0.5b` 对该英文句子的真实输出；截图脚本用预录的分片回放它，因此不依赖 Ollama 在线，结果稳定可复现。
+README 截图由 `make_docs_screenshots.py` 用真实悬浮窗/设置控件渲染：背景是一篇模拟网页文章，OCR 几何按文章文字位置生成，翻译分片取自 `qwen2.5:0.5b` 的真实输出。
 
 ### 构建 Windows 可执行文件
 
@@ -237,15 +251,15 @@ $env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 改成 qwen2.5:7b 也可以
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 ```
 
-输出为 `dist\TransOverlay\TransOverlay.exe`（PyInstaller `--onedir`、无控制台窗口、带应用图标）。分发时复制整个 `dist\TransOverlay` 文件夹，`_internal` 不能丢。首次启动仍会显示悬浮窗；模型服务需要单独运行 Ollama。
+输出为 `dist\TransOverlay\TransOverlay.exe`（PyInstaller `--onedir`、无控制台窗口、带应用图标）。分发时复制整个 `dist\TransOverlay` 文件夹，`_internal` 不能丢。OCR 模型和 onnxruntime/OpenCV 原生库已经包含在包内；Ollama 模型服务仍需单独运行。
 
-## 已知限制
+## 已知限制与路线图
 
-- 仅支持 Windows；全局快捷键、`SendInput` 与剪贴板序列号依赖 Win32 API。
-- 需要用户自行启动 Ollama；程序目前不会自动拉起 Ollama 或自动下载模型。
-- 划词捕获依赖目标应用响应 `Ctrl+C`。对图片/游戏画面文字、某些终端、远程桌面或管理员权限高于本程序的窗口无效，此时请手动粘贴或使用托盘「翻译剪贴板」；OCR 尚未实现。
-- 单次请求最长 3000 字符，不做分段拼接；超长文本请自行拆分。
-- 自动语言方向是按文字脚本的启发式判断（汉字为主 → 英文；假名/谚文或非中文 → 简体中文），不是语言识别模型；日文汉字、中英混排等边界场景可能选错方向，可手动指定目标语言。
-- 剪贴板还原为尽力而为；已实际验证纯文本、HTML、URL 和图片的回滚，但第三方剪贴板管理器或私有延迟渲染格式可能无法完全还原。
-- 自动选模是评分启发式，不保证对所有显存/模型组合最优；小参数模型（0.5B）可能产生误译，正式使用建议 `qwen2.5:7b`。
-- 目前只有 Ollama 一种 Provider；LM Studio / llama.cpp server 的 OpenAI 兼容接口、OCR、翻译历史、主题切换、开机自启、安装程序在路线图中。
+- **OCR 不是 100% 准确**：小字号、特殊字体、压缩视频字幕、强背景图、倾斜或旋转文字可能误识别。RapidOCR 这一套模型对中文和英文效果最好，日文/韩文等来源语言的识别质量有限；目标语言列表支持它们，但 OCR 源文本可能不完整。
+- **CPU OCR 有延迟**：本机实测暖机后一轮识别约 2 秒（900×380 px 区域），加上模型翻译，屏幕变化后通常需要数秒才更新。OCR 在后台线程，不会冻结界面；更快的 GPU OCR / 原生 Windows OCR 在路线图中。
+- **自上而下的工具栏**会遮住窗口顶部 36px 的屏幕内容，这段不参与 OCR；把想要翻译的文字放在工具栏下方。
+- **窗口会拦截鼠标事件**：盖在屏幕上的区域不能直接点击后面应用；可隐藏/移开窗口。鼠标穿透（click-through）模式尚未实现。
+- **不保留历史**：只显示当前屏幕区域的结果，不落盘原文/译文。
+- WDA 捕获排除需要 Windows 10 2004 及以上；较老系统会退回“抓屏前短暂清空画布”的兼容模式，可能出现轻微闪烁。
+- 主要在高 DPI 单显示器环境验证；多显示器、横跨不同缩放比例屏幕的抓取坐标尚未完整验证。跨屏使用时请把窗口放在单个显示器内。
+- 仅支持 Windows + Ollama；暂不支持 LM Studio / llama.cpp server 的 OpenAI 兼容接口、Linux/macOS。

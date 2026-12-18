@@ -74,6 +74,22 @@ def _draw_icon(name: str, color: str, size: int) -> QPixmap:
         painter.drawPolyline(
             [QPointF(13.3 * s, 6.3 * s), QPointF(19 * s, 12 * s), QPointF(13.3 * s, 17.7 * s)]
         )
+    elif name == "pause":
+        pen = QPen(QColor(color))
+        pen.setWidthF(2.9 * s)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(9 * s, 6.5 * s), QPointF(9 * s, 17.5 * s))
+        painter.drawLine(QPointF(15 * s, 6.5 * s), QPointF(15 * s, 17.5 * s))
+    elif name == "play":
+        path = QPainterPath()
+        path.moveTo(8 * s, 5.4 * s)
+        path.lineTo(19 * s, 12 * s)
+        path.lineTo(8 * s, 18.6 * s)
+        path.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(color))
+        painter.drawPath(path)
     elif name == "spark":
         path = QPainterPath()
         path.moveTo(12 * s, 2.8 * s)

@@ -32,14 +32,20 @@ def test_dialog_prefills_existing_config(qapp, dialog):
         model="qwen2.5:7b",
         target_language="ja",
         hotkey="Ctrl+Alt+K",
-        restore_clipboard=False,
+        result_opacity=65,
+        window_x=-120,
+        window_y=24,
+        window_width=700,
+        window_height=420,
     )
     d = dialog(cfg)
     assert d.base_url_edit.text() == cfg.base_url
     assert d.model_edit.text() == "qwen2.5:7b"
     assert "日本語" in d.target_button.text()
     assert d.hotkey_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText) == "Ctrl+Alt+K"
-    assert d.restore_checkbox.isChecked() is False
+    assert d.opacity_slider.value() == 65
+    assert d.opacity_value.text() == "65%"
+    assert not hasattr(d, "restore_checkbox")
     assert d.error_label.isHidden()
     assert d.result_config() is None
     # Probe only starts when the dialog is actually shown.
@@ -54,7 +60,6 @@ def test_save_validates_invalid_url(qapp, dialog):
     assert d.result() != QDialog.DialogCode.Accepted
     assert not d.error_label.isHidden()
     assert "http://" in d.error_label.text()
-    assert not d.error_label.isHidden()
 
 
 def test_save_validates_hotkey(qapp, dialog):
@@ -72,12 +77,19 @@ def test_save_validates_hotkey(qapp, dialog):
 
 
 def test_save_normalises_and_returns_new_config(qapp, dialog):
-    original = AppConfig(hotkey="Alt+Shift+T")
+    original = AppConfig(
+        hotkey="Alt+Shift+T",
+        window_x=-120,
+        window_y=24,
+        window_width=700,
+        window_height=420,
+    )
     d = dialog(original)
     d.base_url_edit.setText("http://127.0.0.1:11434/api/")
     d.model_edit.setText("  qwen2.5:7b  ")
     d.hotkey_edit.setKeySequence("Ctrl+Alt+K")
-    d.restore_checkbox.setChecked(False)
+    d.opacity_slider.setValue(40)
+    assert d.opacity_value.text() == "40%"
     d._on_target_chosen("en")
     assert "English" in d.target_button.text()
     d._try_save()
@@ -88,22 +100,33 @@ def test_save_normalises_and_returns_new_config(qapp, dialog):
     assert result.model == "qwen2.5:7b"
     assert result.target_language == "en"
     assert result.hotkey == "Ctrl+Alt+K"
-    assert result.restore_clipboard is False
+    assert result.result_opacity == 40
+    # Geometry fields not shown in the dialog survive a save unchanged.
+    assert (result.window_x, result.window_y) == (-120, 24)
+    assert (result.window_width, result.window_height) == (700, 420)
     # The original config object passed in must not be mutated.
     assert original.hotkey == "Alt+Shift+T"
     assert original.target_language == "auto"
+    assert original.result_opacity == 100
 
 
-def test_error_clears_when_fields_are_edited(qapp, dialog):
+def test_error_clears_when_hotkey_is_edited(qapp, dialog):
     d = dialog()
     d.hotkey_edit.setKeySequence("T")
     d._try_save()
     assert not d.error_label.isHidden()
-    # keySequenceChanged fires for programmatic changes too.
     d.hotkey_edit.setKeySequence("Ctrl+Alt+L")
     assert d.error_label.isHidden()
     d._try_save()
     assert d.result_config().hotkey == "Ctrl+Alt+L"
+
+
+def test_opacity_slider_label_updates(qapp, dialog):
+    d = dialog()
+    d.opacity_slider.setValue(0)
+    assert d.opacity_value.text() == "0%"
+    d.opacity_slider.setValue(100)
+    assert d.opacity_value.text() == "100%"
 
 
 def test_probe_results_populate_model_menu_and_status(qapp, dialog):
@@ -159,4 +182,4 @@ def test_editing_url_invalidates_models(qapp, dialog):
     d.base_url_edit.textEdited.emit(d.base_url_edit.text())
     assert d._probe_id != old_id
     assert not d.model_pick_button.isEnabled()
-    assert "重新检测" in d.probe_label.text() or "服务地址已修改" in d.probe_label.text()
+    assert "服务地址已修改" in d.probe_label.text()

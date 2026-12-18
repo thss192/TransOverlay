@@ -1,4 +1,4 @@
-"""Frameless dark settings dialog: Ollama, model, languages, hotkey."""
+"""Frameless dark settings dialog: Ollama, model, languages, hotkey, appearance."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from dataclasses import replace
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -20,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -144,7 +144,7 @@ class SettingsDialog(QDialog):
         title = QLabel("设置", self.header)
         title.setObjectName("dialogTitle")
         title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        subtitle = QLabel("TransOverlay · 本地翻译偏好", self.header)
+        subtitle = QLabel("TransOverlay · 屏幕翻译偏好", self.header)
         subtitle.setObjectName("dialogSubtitle")
         subtitle.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         titles.addWidget(title)
@@ -259,7 +259,7 @@ class SettingsDialog(QDialog):
         )
         trans_layout.addSpacing(3)
 
-        trans_layout.addWidget(self._field_label("全局快捷键", trans_frame))
+        trans_layout.addWidget(self._field_label("显示 / 隐藏悬浮窗快捷键", trans_frame))
         self.hotkey_edit = QKeySequenceEdit(trans_frame)
         self.hotkey_edit.setObjectName("hotkeyEdit")
         self.hotkey_edit.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -275,19 +275,34 @@ class SettingsDialog(QDialog):
         trans_layout.addWidget(self.hotkey_edit)
         trans_layout.addWidget(
             self._help_label(
-                "选中文本后按下该组合键即可翻译。快捷键必须包含 Ctrl、Alt、Shift 或 Win 中的至少一个。",
+                "按下该组合键显示或隐藏透明悬浮窗。快捷键必须包含 Ctrl、Alt、Shift 或 Win 中的至少一个。",
                 trans_frame,
             )
         )
         trans_layout.addSpacing(3)
 
-        self.restore_checkbox = QCheckBox("翻译后恢复原剪贴板内容", trans_frame)
-        self.restore_checkbox.setChecked(self._config.restore_clipboard)
-        self.restore_checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        trans_layout.addWidget(self.restore_checkbox)
+        trans_layout.addWidget(self._field_label("译文底色不透明度", trans_frame))
+        opacity_row = QHBoxLayout()
+        opacity_row.setContentsMargins(0, 0, 0, 0)
+        opacity_row.setSpacing(10)
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal, trans_frame)
+        self.opacity_slider.setRange(0, 100)
+        self.opacity_slider.setSingleStep(5)
+        self.opacity_slider.setPageStep(10)
+        self.opacity_slider.setValue(self._config.result_opacity)
+        self.opacity_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.opacity_slider.setToolTip("每个译文块背后的深色底的不透明度")
+        self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
+        self.opacity_value = QLabel(f"{self._config.result_opacity}%", trans_frame)
+        self.opacity_value.setObjectName("fieldLabel")
+        self.opacity_value.setMinimumWidth(44)
+        self.opacity_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        opacity_row.addWidget(self.opacity_slider, 1)
+        opacity_row.addWidget(self.opacity_value)
+        trans_layout.addLayout(opacity_row)
         trans_layout.addWidget(
             self._help_label(
-                "开启时，会尽量还原按快捷键之前的剪贴板；某些应用的非文本格式可能无法完整还原。",
+                "0% 完全透明，只显示译文文字；数值越高越能遮住背后的原文，建议 80%–100%。",
                 trans_frame,
             )
         )
@@ -376,6 +391,9 @@ class SettingsDialog(QDialog):
 
     def _on_hotkey_changed(self, _sequence) -> None:
         self._hide_error()
+
+    def _on_opacity_changed(self, value: int) -> None:
+        self.opacity_value.setText(f"{value}%")
 
     def _refresh_models(self) -> None:
         self._hide_error()
@@ -480,7 +498,7 @@ class SettingsDialog(QDialog):
             model=model,
             target_language=self._target_code,
             hotkey=hotkey.text,
-            restore_clipboard=self.restore_checkbox.isChecked(),
+            result_opacity=self.opacity_slider.value(),
         )
         self.accept()
 

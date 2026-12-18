@@ -94,6 +94,37 @@ QPushButton#pillButton::menu-indicator {
     image: none;
     width: 0px;
 }
+QPushButton#glassPillButton {
+    background-color: rgba(8, 13, 24, 158);
+    border: 1px solid rgba(255, 255, 255, 30);
+    border-radius: 13px;
+    padding: 4px 10px;
+    color: #F0F5FF;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+}
+QPushButton#glassPillButton:hover {
+    background-color: rgba(25, 38, 64, 205);
+    border-color: rgba(180, 205, 255, 115);
+}
+QPushButton#glassPillButton:pressed {
+    background-color: rgba(12, 20, 36, 200);
+}
+QPushButton#glassPillButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+QLabel#liveBrandName {
+    color: #FFFFFF;
+    font-size: 13px;
+    font-weight: 700;
+}
+QLabel#liveStatusLabel {
+    color: #D5E2F8;
+    font-size: 12px;
+    font-weight: 500;
+}
 QPlainTextEdit#sourceEdit {
     background-color: #0A0D15;
     border: 1px solid #222B3D;
@@ -324,6 +355,29 @@ QCheckBox {
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
+}
+QSlider {
+    min-height: 22px;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    background-color: #263247;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4E7FFF, stop:1 #7A5CFF);
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 16px;
+    height: 16px;
+    margin: -7px 0px;
+    border-radius: 8px;
+    background-color: #E4ECFF;
+    border: 2px solid #5D7DFF;
+}
+QSlider::handle:horizontal:hover {
+    background-color: #FFFFFF;
 }
 
 /* ---------------------------------------------------------------- chrome */

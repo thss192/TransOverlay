@@ -18,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOTKEY = "Alt+Shift+T"
 DEFAULT_MAX_SOURCE_CHARS = 3000
+DEFAULT_WINDOW_WIDTH = 620
+DEFAULT_WINDOW_HEIGHT = 380
+MIN_WINDOW_WIDTH = 360
+MIN_WINDOW_HEIGHT = 220
+DEFAULT_RESULT_OPACITY = 100
 
 
 def normalize_base_url(value: str) -> str:
@@ -45,8 +50,15 @@ class AppConfig:
     model: str = ""
     target_language: str = AUTO
     hotkey: str = DEFAULT_HOTKEY
-    restore_clipboard: bool = True
     max_source_chars: int = DEFAULT_MAX_SOURCE_CHARS
+    # Opacity (percent) of the dark backing behind each translated text block.
+    # 0 = only floating translation glyphs; 100 = fully opaque cover.
+    result_opacity: int = DEFAULT_RESULT_OPACITY
+    # Geometry of the transparent screen-translation window. None = automatic.
+    window_x: int | None = None
+    window_y: int | None = None
+    window_width: int = DEFAULT_WINDOW_WIDTH
+    window_height: int = DEFAULT_WINDOW_HEIGHT
 
 
 FIELD_NAMES = frozenset(f.name for f in fields(AppConfig))
@@ -80,13 +92,26 @@ def config_from_dict(raw: object) -> AppConfig:
         except HotkeyError:
             logger.warning("Ignoring invalid hotkey in saved config")
 
-    restore = raw.get("restore_clipboard")
-    if isinstance(restore, bool):
-        cfg.restore_clipboard = restore
-
     max_chars = raw.get("max_source_chars")
     if isinstance(max_chars, int) and not isinstance(max_chars, bool):
         cfg.max_source_chars = max(200, min(12000, max_chars))
+
+    opacity = raw.get("result_opacity")
+    if isinstance(opacity, int) and not isinstance(opacity, bool):
+        cfg.result_opacity = max(0, min(100, opacity))
+
+    for axis, minimum, maximum in (
+        ("window_width", MIN_WINDOW_WIDTH, 2200),
+        ("window_height", MIN_WINDOW_HEIGHT, 1600),
+    ):
+        value = raw.get(axis)
+        if isinstance(value, int) and not isinstance(value, bool):
+            setattr(cfg, axis, max(minimum, min(maximum, value)))
+
+    for axis in ("window_x", "window_y"):
+        value = raw.get(axis)
+        if isinstance(value, int) and not isinstance(value, bool):
+            setattr(cfg, axis, value)
     return cfg
 
 

@@ -12,10 +12,10 @@ import os
 
 import pytest
 
-from tests.helpers import settle, wait_until
-from transoverlay.config import AppConfig
+from tests.helpers import FakeOcrEngine, dummy_image, wait_until
+from transoverlay.ocr import OcrLine
 from transoverlay.providers.ollama import OllamaProvider
-from transoverlay.ui.overlay import TranslationOverlay
+from transoverlay.screen_translator import AutoTranslator
 from transoverlay.workers import TranslationService
 
 pytestmark = pytest.mark.skipif(
@@ -28,50 +28,49 @@ def _model() -> str:
     return os.environ.get("TRANSOVERLAY_LIVE_MODEL", "qwen2.5:0.5b")
 
 
+def _translate_one_block(qapp, text: str, target_code: str) -> str:
+    provider = OllamaProvider(requested_model=_model())
+    service = TranslationService(provider)
+    ocr = FakeOcrEngine([OcrLine(text, (0.10, 0.20, 0.80, 0.10), 0.99)])
+    errors: list[str] = []
+    translator = AutoTranslator(
+        service,
+        ocr,
+        lambda: dummy_image(),
+        target_code=target_code,
+        scan_interval_ms=100000,
+        retry_interval_ms=100000,
+        ocr_error_interval_ms=100000,
+    )
+    translator.errorChanged.connect(errors.append)
+    translator.start()
+    try:
+        assert wait_until(
+            qapp,
+            lambda: bool(translator.blocks)
+            and translator.blocks[0].status in ("done", "error"),
+            timeout=180.0,
+        ), "translation did not finish in time"
+        block = translator.blocks[0]
+        assert block.status == "done", errors[-1] if errors else block.error
+        return block.translation
+    finally:
+        translator.stop()
+        service.cancel()
+
+
 def test_live_tags_lists_models():
     models = OllamaProvider().list_models()
     assert models, "Ollama is running but has no models installed"
     assert any(m.name == _model() for m in models), f"{_model()} is not installed"
 
 
-def test_live_overlay_translates_english_to_chinese(qapp):
-    provider = OllamaProvider(requested_model=_model())
-    service = TranslationService(provider)
-    config = AppConfig(model=_model())
-    overlay = TranslationOverlay(config, service)
-    try:
-        overlay.show_for_text("The early bird catches the worm.")
-        reached_terminal = wait_until(
-            qapp, lambda: overlay.state in ("done", "error"), timeout=180.0
-        )
-        assert reached_terminal, "translation did not finish in time"
-        assert overlay.state == "done", f"{overlay.error_title.text()} {overlay.error_hint.text()}"
-        result = overlay.result_edit.toPlainText()
-        assert result.strip()
-        assert any("\u4e00" <= ch <= "\u9fff" for ch in result), result
-        assert overlay.direction_chip.text() == "→ 简体中文"
-    finally:
-        overlay.dismiss()
-        overlay.deleteLater()
-        settle(qapp, 0.05)
+def test_live_block_english_to_simplified_chinese(qapp):
+    result = _translate_one_block(qapp, "The early bird catches the worm.", "auto")
+    assert result.strip()
+    assert any("\u4e00" <= ch <= "\u9fff" for ch in result), result
 
 
-def test_live_overlay_translates_chinese_to_english(qapp):
-    provider = OllamaProvider(requested_model=_model())
-    service = TranslationService(provider)
-    config = AppConfig(model=_model(), target_language="en")
-    overlay = TranslationOverlay(config, service)
-    try:
-        overlay.show_for_text("今天的天气很好，我们一起去公园散步吧。")
-        reached_terminal = wait_until(
-            qapp, lambda: overlay.state in ("done", "error"), timeout=180.0
-        )
-        assert reached_terminal, "translation did not finish in time"
-        assert overlay.state == "done", f"{overlay.error_title.text()} {overlay.error_hint.text()}"
-        result = overlay.result_edit.toPlainText()
-        assert any("a" <= ch.lower() <= "z" for ch in result), result
-        assert overlay.direction_chip.text() == "→ English"
-    finally:
-        overlay.dismiss()
-        overlay.deleteLater()
-        settle(qapp, 0.05)
+def test_live_block_chinese_to_english(qapp):
+    result = _translate_one_block(qapp, "今天的天气很好，我们一起去公园散步吧。", "en")
+    assert any("a" <= ch.lower() <= "z" for ch in result), result

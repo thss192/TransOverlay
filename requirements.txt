@@ -1,1 +1,2 @@
 PySide6-Essentials>=6.8,<7
+rapidocr_onnxruntime>=1.4,<2

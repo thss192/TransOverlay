@@ -13,16 +13,13 @@ import os
 import sys
 
 from PySide6.QtCore import QIODevice, QObject, QTimer
-from PySide6.QtGui import QClipboard, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import APP_NAME, __version__, paths
 from .config import AppConfig, ConfigStore
 from .providers.ollama import OllamaProvider
-from .system.capture import SelectionCapture
 from .system.hotkeys import HotkeyError, HotkeyListener
-from .textproc import clean_captured_text
 from .ui.icons import app_icon
 from .ui.overlay import TranslationOverlay
 from .ui.settings import SettingsDialog
@@ -69,15 +66,12 @@ def instance_name() -> str:
     return f"TransOverlay-{digest}-v1"
 
 
-def notify_existing_instance(name: str, text: str | None) -> bool:
+def notify_existing_instance(name: str) -> bool:
     socket = QLocalSocket()
     socket.connectToServer(name, QIODevice.OpenModeFlag.WriteOnly)
     if not socket.waitForConnected(350):
         return False
-    payload = json.dumps(
-        {"action": "translate" if text else "show", "text": text or ""},
-        ensure_ascii=False,
-    ).encode("utf-8") + b"\n"
+    payload = json.dumps({"action": "show"}, ensure_ascii=False).encode("utf-8") + b"\n"
     socket.write(payload)
     socket.flush()
     socket.waitForBytesWritten(700)
@@ -86,7 +80,7 @@ def notify_existing_instance(name: str, text: str | None) -> bool:
 
 
 class ApplicationController(QObject):
-    """Wires the overlay, global hotkey, capture flow, tray and settings."""
+    """Wires the transparent overlay, show/hide hotkey, tray and settings."""
 
     def __init__(
         self,
@@ -96,7 +90,6 @@ class ApplicationController(QObject):
         service: TranslationService,
         overlay: TranslationOverlay,
         listener: HotkeyListener,
-        capture: SelectionCapture,
     ) -> None:
         super().__init__()
         self.app = app
@@ -105,7 +98,6 @@ class ApplicationController(QObject):
         self.service = service
         self.overlay = overlay
         self.listener = listener
-        self.capture = capture
         self.tray: QSystemTrayIcon | None = None
         self.tray_menu: QMenu | None = None
         self.server: QLocalServer | None = None
@@ -115,8 +107,6 @@ class ApplicationController(QObject):
         overlay.settingsRequested.connect(self.open_settings)
         overlay.dismissed.connect(self._on_overlay_dismissed)
         listener.hotkeyPressed.connect(self.on_hotkey)
-        capture.captured.connect(self._on_captured)
-        capture.failed.connect(self._on_capture_failed)
         app.aboutToQuit.connect(self.shutdown)
 
     # ------------------------------------------------------------------- tray
@@ -126,10 +116,8 @@ class ApplicationController(QObject):
             return None
         tray = QSystemTrayIcon(app_icon(), self.app)
         menu = QMenu()
-        open_action = menu.addAction("打开翻译窗口")
-        open_action.triggered.connect(self.open_manual)
-        clipboard_action = menu.addAction("翻译剪贴板")
-        clipboard_action.triggered.connect(self.translate_clipboard)
+        toggle_action = menu.addAction("显示 / 隐藏翻译窗口")
+        toggle_action.triggered.connect(self.toggle_window)
         menu.addSeparator()
         settings_action = menu.addAction("设置…")
         settings_action.triggered.connect(self.open_settings)
@@ -146,7 +134,7 @@ class ApplicationController(QObject):
     def _update_tray_tooltip(self) -> None:
         if self.tray is not None:
             self.tray.setToolTip(
-                f"TransOverlay · 本地 AI 翻译\n{self.config.hotkey} · 划选翻译"
+                f"TransOverlay · 透明屏幕翻译\n{self.config.hotkey} · 显示/隐藏悬浮窗"
             )
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -154,7 +142,7 @@ class ApplicationController(QObject):
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self.open_manual()
+            self.overlay.show_window()
 
     def show_tray_message(self, title: str, message: str, msecs: int = 4500) -> None:
         if self.tray is not None:
@@ -162,42 +150,14 @@ class ApplicationController(QObject):
 
     # ------------------------------------------------------------- user actions
     def on_hotkey(self) -> None:
-        # Hotkey while the overlay itself has focus acts as a close toggle;
-        # otherwise capture a selection from the foreground application.
-        if self.overlay.isVisible() and self.overlay.isActiveWindow():
-            self.overlay.dismiss()
-            return
-        self.capture.start(self.config.restore_clipboard)
+        self.overlay.toggle_window()
 
-    def _on_captured(self, text: str) -> None:
-        self.overlay.show_for_text(text)
-
-    def _on_capture_failed(self) -> None:
-        self.overlay.show_capture_failed(
-            "未获取到选中文本。请先选中文字再按快捷键，或直接在这里粘贴 / 输入。"
-        )
-
-    def open_manual(self) -> None:
-        self.capture.cancel()
-        self.overlay.show_manual()
-
-    def translate_clipboard(self) -> None:
-        self.capture.cancel()
-        app = QGuiApplication.instance()
-        text = ""
-        if app is not None:
-            try:
-                text = clean_captured_text(app.clipboard().text(QClipboard.Mode.Clipboard))
-            except Exception:
-                logger.exception("Could not read clipboard from tray action")
-        if text:
-            self.overlay.show_for_text(text)
-        else:
-            self.overlay.show_manual("剪贴板中没有文本，请直接输入或粘贴要翻译的内容。")
+    def toggle_window(self) -> None:
+        self.overlay.toggle_window()
 
     # ---------------------------------------------------------------- settings
     def open_settings(self) -> None:
-        self.capture.cancel()
+        self.overlay.flush_geometry()
         dialog = SettingsDialog(self.config)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         new_config = dialog.result_config()
@@ -232,14 +192,13 @@ class ApplicationController(QObject):
             or new_config.model != old.model
         )
         if translation_changed:
-            self.overlay.cancel_translation(reset_ui=True)
             self.service.set_provider(OllamaProvider(new_config.base_url, new_config.model))
         self.config = new_config
         self.overlay.apply_config(new_config)
         self._save_config(show_error=True)
         self._update_tray_tooltip()
-        if translation_changed and self.overlay.isVisible() and self.overlay.has_source():
-            self.overlay.retranslate_current(force=True)
+        if translation_changed:
+            self.overlay.retranslate_all(new_config.target_language)
 
     def _on_overlay_config_changed(self) -> None:
         self._save_config(show_error=False)
@@ -275,20 +234,14 @@ class ApplicationController(QObject):
                 if socket.waitForReadyRead(300) or socket.bytesAvailable() > 0:
                     raw = bytes(socket.readAll()).decode("utf-8", "replace").strip()
                     if raw:
-                        self._handle_instance_message(json.loads(raw.splitlines()[0]))
+                        payload = json.loads(raw.splitlines()[0])
+                        if isinstance(payload, dict) and payload.get("action") == "show":
+                            self.overlay.show_window()
             except Exception:
                 logger.warning("Ignoring malformed instance message", exc_info=True)
             finally:
                 socket.disconnectFromServer()
                 socket.deleteLater()
-
-    def _handle_instance_message(self, payload: dict) -> None:
-        self.capture.cancel()
-        text = payload.get("text") if isinstance(payload, dict) else ""
-        if isinstance(text, str) and text.strip():
-            self.overlay.show_for_text(text)
-        else:
-            self.overlay.show_manual()
 
     # -------------------------------------------------------------------- exit
     def _on_overlay_dismissed(self) -> None:
@@ -308,9 +261,9 @@ class ApplicationController(QObject):
         except Exception:
             logger.exception("Error while stopping hotkey listener")
         try:
-            self.capture.cancel()
+            self.overlay.shutdown()
         except Exception:
-            logger.exception("Error while cancelling capture")
+            logger.exception("Error while shutting down overlay")
         try:
             self.service.cancel()
         except Exception:
@@ -326,10 +279,9 @@ class ApplicationController(QObject):
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="transoverlay",
-        description="TransOverlay — Windows 本地 AI 悬浮翻译",
+        description="TransOverlay — Windows 透明悬浮窗屏幕翻译",
     )
-    parser.add_argument("--show", action="store_true", help="启动后立即显示翻译窗口")
-    parser.add_argument("--text", metavar="TEXT", help="启动后立即翻译指定文本")
+    parser.add_argument("--show", action="store_true", help="显示翻译窗口（默认即显示）")
     parser.add_argument("--version", action="store_true", help="显示版本并退出")
     return parser.parse_args(argv)
 
@@ -363,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(app_icon())
 
     name = instance_name()
-    if notify_existing_instance(name, args.text):
+    if notify_existing_instance(name):
         logger.info("Request forwarded to the running instance")
         return 0
 
@@ -374,8 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     service = TranslationService(provider)
     overlay = TranslationOverlay(config, service)
     listener = HotkeyListener()
-    capture = SelectionCapture()
-    controller = ApplicationController(app, store, config, service, overlay, listener, capture)
+    controller = ApplicationController(app, store, config, service, overlay, listener)
 
     QLocalServer.removeServer(name)
     server = QLocalServer()
@@ -391,29 +342,18 @@ def main(argv: list[str] | None = None) -> int:
         hotkey_error = str(exc)
         logger.warning("Hotkey unavailable: %s", exc)
 
-    tray = controller.create_tray()
+    controller.create_tray()
 
     if first_run:
         controller._save_config(show_error=False)
-    if args.text:
-        overlay.show_for_text(args.text)
-    elif args.show or first_run or tray is None:
-        overlay.show_manual()
-    else:
-        QTimer.singleShot(
-            200,
-            lambda: controller.show_tray_message(
-                "TransOverlay 正在后台运行",
-                f"选中文本后按 {config.hotkey}，即可悬浮翻译。",
-            ),
-        )
+    overlay.show_window()
 
     if hotkey_error:
         def _warn_hotkey() -> None:
             QMessageBox.warning(
                 None,
                 "全局快捷键暂不可用",
-                f"{hotkey_error}\n\n你仍可从系统托盘打开翻译窗口，或在「设置」中更换快捷键。",
+                f"{hotkey_error}\n\n你仍可从系统托盘显示/隐藏悬浮窗，或在「设置」中更换快捷键。",
             )
 
         QTimer.singleShot(250, _warn_hotkey)

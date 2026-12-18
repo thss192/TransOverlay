@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from transoverlay.ocr import OcrBlock, OcrLine, group_lines_into_blocks
+
+
+def line(text, x, y, w, h, confidence=0.99):
+    return OcrLine(text=text, rect=(x, y, w, h), confidence=confidence)
+
+
+def test_wrapped_lines_join_into_one_paragraph_block():
+    lines = [
+        line("First line", 0.10, 0.100, 0.50, 0.04),
+        line("continues here", 0.10, 0.150, 0.45, 0.04),
+        line("Second paragraph", 0.10, 0.280, 0.50, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 2
+    assert blocks[0].text == "First line\ncontinues here"
+    assert blocks[0].rect == (0.10, 0.10, 0.50, 0.09)
+    assert blocks[0].confidence == 0.99
+    assert blocks[1].text == "Second paragraph"
+    assert blocks[1].rect == (0.10, 0.28, 0.50, 0.04)
+
+
+def test_two_side_by_side_columns_stay_separate():
+    lines = [
+        line("Left one", 0.05, 0.10, 0.40, 0.04),
+        line("Right one", 0.55, 0.10, 0.40, 0.04),
+        line("Left two", 0.05, 0.15, 0.36, 0.04),
+        line("Right two", 0.55, 0.15, 0.38, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 2
+    texts = {block.text for block in blocks}
+    assert texts == {"Left one\nLeft two", "Right one\nRight two"}
+
+
+def test_heading_with_extra_vertical_gap_is_its_own_block():
+    lines = [
+        line("A Heading", 0.10, 0.100, 0.35, 0.06),
+        line("Body text comes here.", 0.10, 0.200, 0.55, 0.04),
+        line("And continues here.", 0.10, 0.250, 0.50, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert [block.text for block in blocks] == [
+        "A Heading",
+        "Body text comes here.\nAnd continues here.",
+    ]
+
+
+def test_low_confidence_and_blank_lines_are_filtered():
+    lines = [
+        line("noise", 0.1, 0.1, 0.2, 0.04, confidence=0.2),
+        line("   ", 0.1, 0.2, 0.2, 0.04),
+        line("valid", 0.1, 0.3, 0.2, 0.04, confidence=0.5),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 1
+    assert blocks[0].text == "valid"
+    assert all(isinstance(block, OcrBlock) for block in blocks)
+
+
+def test_blocks_are_returned_in_reading_order():
+    lines = [
+        line("bottom", 0.1, 0.80, 0.3, 0.04),
+        line("top right", 0.55, 0.10, 0.3, 0.04),
+        line("top left", 0.05, 0.10, 0.3, 0.04),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert [block.text for block in blocks] == ["top left", "top right", "bottom"]
+
+
+def test_invalid_rects_are_ignored_and_rects_are_clamped():
+    lines = [
+        line("bad", 0.5, 0.5, 0.0, 0.04),
+        line("overflow", 0.9, 0.9, 0.5, 0.5),
+    ]
+    blocks = group_lines_into_blocks(lines)
+    assert len(blocks) == 1
+    assert blocks[0].text == "overflow"
+    x, y, w, h = blocks[0].rect
+    assert x == 0.9 and y == 0.9
+    assert x + w <= 1.000001 and y + h <= 1.000001
+
+
+def test_empty_input_returns_no_blocks():
+    assert group_lines_into_blocks([]) == []

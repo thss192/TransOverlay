@@ -4,6 +4,8 @@ import threading
 import time
 from collections.abc import Callable
 
+from PySide6.QtGui import QColor, QImage
+
 from transoverlay.providers.base import (
     ModelInfo,
     TranslationCancelled,
@@ -47,6 +49,27 @@ class FakeProvider(TranslationProvider):
             if cancel.is_set():
                 raise TranslationCancelled()
             yield piece
+
+
+class FakeOcrEngine:
+    """Scriptable OCR engine: returns preset lines, optionally raising an error."""
+
+    def __init__(self, lines=None, error: Exception | None = None) -> None:
+        self.lines = list(lines or [])
+        self.error = error
+        self.calls = 0
+
+    def recognize(self, image):
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return list(self.lines)
+
+
+def dummy_image(width: int = 320, height: int = 180) -> QImage:
+    image = QImage(width, height, QImage.Format.Format_RGB32)
+    image.fill(QColor("#F2F5FA"))
+    return image
 
 
 def wait_until(app, predicate: Callable[[], bool], timeout: float = 5.0) -> bool:
