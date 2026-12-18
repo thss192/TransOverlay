@@ -230,8 +230,9 @@ class TranslationCanvas(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 9, 9)
 
+        centered = self._centered_block_ids()
         for block in self._blocks:
-            self._paint_block(painter, block)
+            self._paint_block(painter, block, centered=block.block_id in centered)
 
         if self._error:
             self._paint_boxed_text(
@@ -262,7 +263,36 @@ class TranslationCanvas(QWidget):
             )
         painter.end()
 
-    def _paint_block(self, painter: QPainter, block: BlockState) -> None:
+    def _centered_block_ids(self) -> set[int]:
+        """Detect centre-aligned headings/authors from page geometry.
+
+        Body lines span nearly the full text column; centred title/author/
+        heading blocks are narrower but share the text column's horizontal
+        centre.  This lets translated headings stay centred instead of being
+        left-aligned at the original glyph start.
+        """
+        blocks = self._blocks
+        if not blocks:
+            return set()
+        max_width = max(block.rect[2] for block in blocks)
+        if max_width <= 0:
+            return set()
+        wide_centres = sorted(
+            block.rect[0] + block.rect[2] / 2.0
+            for block in blocks
+            if block.rect[2] >= 0.8 * max_width
+        )
+        if not wide_centres:
+            return set()
+        content_centre = wide_centres[len(wide_centres) // 2]
+        result = set()
+        for block in blocks:
+            block_centre = block.rect[0] + block.rect[2] / 2.0
+            if block.rect[2] < 0.985 * max_width and abs(block_centre - content_centre) <= 0.025:
+                result.add(block.block_id)
+        return result
+
+    def _paint_block(self, painter: QPainter, block: BlockState, centered: bool = False) -> None:
         width, height = float(self.width()), float(self.height())
         x, y, w, h = block.rect
         rect = QRectF(x * width, y * height, w * width, h * height)
@@ -283,7 +313,11 @@ class TranslationCanvas(QWidget):
             while total_height > rect.height() + tolerance and font_px > MIN_RENDER_FONT_PX:
                 font_px -= 1
                 layout, total_height = self._build_text_layout(block.translation, font_px, rect.width())
-            top = rect.center().y() - total_height / 2.0
+            if len(block.line_rects) >= 2:
+                # Multi-line paragraphs keep their original top edge.
+                top = rect.top()
+            else:
+                top = rect.center().y() - total_height / 2.0
             box_top = min(rect.top(), top) - 1.0
             box_bottom = max(rect.bottom(), top + total_height) + 1.0
             background = QRectF(rect.x() - 2.0, box_top, rect.width() + 4.0, box_bottom - box_top)
@@ -296,7 +330,13 @@ class TranslationCanvas(QWidget):
             painter.setBrush(QColor(8, 12, 21, alpha))
             painter.drawRoundedRect(background, 4, 4)
             painter.setPen(QColor("#F7FAFF"))
-            layout.draw(painter, QPointF(rect.x(), top))
+            offsets = self._line_offsets(layout, rect.width(), centered)
+            for line_index in range(layout.lineCount()):
+                line = layout.lineAt(line_index)
+                line.draw(
+                    painter,
+                    QPointF(rect.x() + offsets[line_index], top + line.y()),
+                )
             return
         if block.status in ("pending", "translating"):
             pen = QPen(QColor(123, 160, 255, 170), 1.1, Qt.PenStyle.DashLine)
@@ -308,6 +348,15 @@ class TranslationCanvas(QWidget):
             painter.setPen(QPen(QColor(255, 130, 142, 190), 1.2))
             painter.setBrush(QColor(255, 100, 115, 25))
             painter.drawRoundedRect(rect, 5, 5)
+
+    def _line_offsets(self, layout: QTextLayout, width: float, centered: bool) -> list[float]:
+        """Horizontal offsets that centre each line inside ``width``."""
+        if not centered:
+            return [0.0] * layout.lineCount()
+        return [
+            max(0.0, (width - layout.lineAt(index).naturalTextWidth()) / 2.0)
+            for index in range(layout.lineCount())
+        ]
 
     def _build_text_layout(self, text: str, pixel_size: int, width: float):
         font = QFont(self._font_family)

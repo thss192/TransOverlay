@@ -352,3 +352,37 @@ def test_estimate_font_px_handles_missing_and_tiny_rects(qapp):
     assert estimate_font_px("text", ((0, 0, 1, 0.0),), 300.0, 300.0) == 14
     # Too narrow for width metrics: falls back to the height estimate, clamped.
     assert estimate_font_px("x", ((0, 0, 0.01, 0.01),), 100.0, 100.0) >= 8
+
+
+def test_centered_blocks_detection_and_text_alignment(qapp, make_overlay):
+    from transoverlay.screen_translator import BlockState
+
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=[])
+    canvas = overlay.canvas
+    canvas.set_blocks(
+        [
+            BlockState(0, "body line one", (0.03, 0.40, 0.90, 0.05)),
+            BlockState(1, "body line two", (0.03, 0.46, 0.90, 0.05)),
+            BlockState(2, "Centred Title", (0.05, 0.02, 0.86, 0.05)),
+            BlockState(3, "Abstract", (0.42, 0.20, 0.16, 0.04)),
+            BlockState(4, "short left aligned tail", (0.03, 0.52, 0.50, 0.05)),
+        ]
+    )
+    # Title / heading share the text-column centre and are narrower than the
+    # wide body blocks; a short left-aligned tail is not classified as centred.
+    assert canvas._centered_block_ids() == {2, 3}
+    layout, _ = canvas._build_text_layout("short", 20, 300)
+    centered_offsets = canvas._line_offsets(layout, 300, True)
+    left_offsets = canvas._line_offsets(layout, 300, False)
+    assert centered_offsets[0] > 0
+    assert left_offsets[0] == 0
+
+
+def test_tile_bands_cover_tall_regions_with_overlap():
+    from transoverlay.ocr import _tile_bands
+
+    bands = _tile_bands(1159)
+    assert bands[0][0] == 0 and bands[-1][1] == 1159
+    assert all(bottom - top <= 380 for top, bottom in bands)
+    assert all(bands[i + 1][0] < bands[i][1] for i in range(len(bands) - 1))
+    assert _tile_bands(500) == [(0, 380), (120, 500)]
