@@ -69,7 +69,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m transoverlay
 ```
 
-启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.3.1-win64.zip](dist/TransOverlay-0.3.1-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.3.1/TransOverlay.exe)。
+启动后悬浮窗会出现，默认位于当前屏幕右侧。可直接使用本次打好的便携包：[TransOverlay-0.3.2-win64.zip](dist/TransOverlay-0.3.2-win64.zip)，或直接运行 [TransOverlay.exe](dist/TransOverlay-0.3.2/TransOverlay.exe)。
 
 RapidOCR 在第一次点击「翻译」时初始化（通常 1–3 秒），期间工具栏显示「正在识别窗口背面的屏幕文字…」。之后每轮 OCR 通常 1–5 秒，取决于画布大小和 CPU 速度；OCR 与网络请求都在后台线程，界面不冻结。只有点击按钮才产生一次新的识别/翻译。
 
@@ -228,7 +228,7 @@ TransOverlay/
 │  ├─ make_docs_screenshots.py      # 用真实控件重绘 README 截图
 │  └─ build.ps1                     # PyInstaller onedir 构建
 ├─ docs/                            # README 截图
-└─ tests/                           # 125 项离线测试 + 4 项可选真实环境测试
+└─ tests/                           # 126 项离线测试 + 4 项可选真实环境测试
 ```
 
 ## 开发与测试
@@ -238,7 +238,7 @@ TransOverlay/
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-默认运行 **125 项离线测试**（4 项真实环境测试跳过）：配置、语言方向与提示词、快捷键、Ollama 流式解析/取消/错误、段落聚合与 `line_rects`、字号估算、居中块识别与居中行偏移、高画布切条覆盖、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
+默认运行 **126 项离线测试**（4 项真实环境测试跳过）：配置、语言方向与提示词、快捷键、Ollama 流式解析/取消/错误、段落聚合与 `line_rects`、字号估算、居中块识别与居中行偏移、多行译文纵向位置、高画布切条覆盖、手动翻译状态机（空闲不自动翻译、点击只翻译一次、忙碌忽略重复点击、失败后不自动重试、目标语言切换清空结果、设置重置、按钮/快捷键/复制/几何持久化）。
 
 真实 OCR 测试（RapidOCR 识别渲染的中英文图片）：
 
@@ -255,7 +255,7 @@ $env:TRANSOVERLAY_LIVE_MODEL = "qwen2.5:0.5b"   # 也可以换成 qwen2.5:7b
 .\.venv\Scripts\python.exe -m pytest -q tests\test_live_ollama.py
 ```
 
-同时开启两项时，全部 **129 项测试通过**。
+同时开启两项时，全部 **130 项测试通过**。
 
 重新生成图标或截图（截图脚本需要 Windows 系统字体）：
 

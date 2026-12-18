@@ -331,12 +331,14 @@ class TranslationCanvas(QWidget):
             painter.drawRoundedRect(background, 4, 4)
             painter.setPen(QColor("#F7FAFF"))
             offsets = self._line_offsets(layout, rect.width(), centered)
+            line_top = 0.0
             for line_index in range(layout.lineCount()):
                 line = layout.lineAt(line_index)
                 line.draw(
                     painter,
-                    QPointF(rect.x() + offsets[line_index], top + line.y()),
+                    QPointF(rect.x() + offsets[line_index], top + line_top),
                 )
+                line_top += line.height()
             return
         if block.status in ("pending", "translating"):
             pen = QPen(QColor(123, 160, 255, 170), 1.1, Qt.PenStyle.DashLine)
@@ -373,6 +375,10 @@ class TranslationCanvas(QWidget):
             if not line.isValid():
                 break
             line.setLineWidth(width)
+            # QTextLayout does not assign explicit vertical positions here in
+            # PySide6 (line.y() stayed 0 for every line), which made all wrapped
+            # lines paint on top of each other.  Position each line ourselves.
+            line.setPosition(QPointF(0.0, total_height))
             total_height += line.height()
         layout.endLayout()
         return layout, total_height

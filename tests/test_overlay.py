@@ -386,3 +386,18 @@ def test_tile_bands_cover_tall_regions_with_overlap():
     assert all(bottom - top <= 380 for top, bottom in bands)
     assert all(bands[i + 1][0] < bands[i][1] for i in range(len(bands) - 1))
     assert _tile_bands(500) == [(0, 380), (120, 500)]
+
+
+def test_wrapped_translation_lines_have_distinct_vertical_positions(qapp, make_overlay):
+    """Regression: QTextLayout left every line at y=0, squeezing text into one row."""
+
+    overlay, _service, _provider, _ocr, _cfg = make_overlay(lines=[])
+    canvas = overlay.canvas
+    text = "这是一段很长的译文，用来验证自动换行之后每一行都有自己的纵向位置，而不是全部重叠在顶部同一行。" * 2
+    layout, total_height = canvas._build_text_layout(text, 20, 220.0)
+    assert layout.lineCount() > 1
+    ys = [layout.lineAt(index).y() for index in range(layout.lineCount())]
+    assert ys[0] == 0.0
+    assert len(set(ys)) == len(ys)
+    assert all(ys[index + 1] > ys[index] for index in range(len(ys) - 1))
+    assert total_height > 0
