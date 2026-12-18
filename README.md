@@ -1,5 +1,9 @@
 # TransOverlay
 
+![Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
+![Python](https://img.shields.io/badge/Python-3.11-3776AB)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 **把屏幕上的外文，原地译成你的语言。**
 
 TransOverlay 是一个 Windows 透明悬浮窗翻译工具。把它盖在网页、PDF、图片、聊天或视频字幕的上面，点一下「翻译」，它会识别窗口背后的屏幕文字，再把译文逐行放回原来的位置。适合阅读无法直接选中复制的 PDF、扫描页、网课、图片和视频画面。
